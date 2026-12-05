@@ -25,13 +25,13 @@ function fakeClient({ version = '1.0.0', result = null, fail = null } = {}) {
 
 function updater(client, platform = 'win32') {
   const opened = [];
-  const u = new ReleaseUpdater({ client, platform, openUrl: (url) => opened.push(url) });
+  const u = new ReleaseUpdater({ client, installsInPlace: platform === 'win32', openUrl: (url) => opened.push(url) });
   return { u, opened };
 }
 
-const available = (version, downloadPromise = Promise.resolve(['file'])) => ({ isUpdateAvailable: true, updateInfo: { version }, downloadPromise });
+const available = (version, downloadPromise = Promise.resolve(['file'])) => ({ isUpdateAvailable: true, updateInfo: { version, files: [] }, downloadPromise });
 
-test('Windows downloads and installs in place; the Mac does neither', () => {
+test('an in-place updater downloads and installs; one that cannot does neither', () => {
   const win = fakeClient();
   assert.equal(updater(win, 'win32').u.installsInPlace, true);
   assert.equal(win.autoDownload, true);
@@ -50,7 +50,7 @@ test('before any check the status is unknown and nothing is pending', () => {
 });
 
 test('no update when the feed has nothing newer', async () => {
-  const { u } = updater(fakeClient({ version: '1.2.0', result: { isUpdateAvailable: false, updateInfo: { version: '1.2.0' } } }));
+  const { u } = updater(fakeClient({ version: '1.2.0', result: { isUpdateAvailable: false, updateInfo: { version: '1.2.0', files: [] } } }));
   assert.deepEqual(await u.check(), { state: 'current', version: '1.2.0' });
   assert.equal(u.pending(), null);
   assert.deepEqual(u.status(true), { state: 'current', message: 'Notes 1.2.0 is the latest version.', failed: false, apply: 'restart' });
@@ -155,7 +155,7 @@ test('on the Mac each check asks the feed again, so a newer release replaces an 
 });
 
 test('apply with nothing to install refuses with the current state in words', async () => {
-  const client = fakeClient({ version: '3.0.0', result: { isUpdateAvailable: false, updateInfo: { version: '3.0.0' } } });
+  const client = fakeClient({ version: '3.0.0', result: { isUpdateAvailable: false, updateInfo: { version: '3.0.0', files: [] } } });
   const { u } = updater(client);
   assert.deepEqual(u.apply(), { ok: false, error: 'Notes has not checked for updates yet.' });
   await u.check();
