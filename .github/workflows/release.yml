@@ -53,6 +53,8 @@ jobs:
         shell: bash
         run: git diff --exit-code --stat -- src/renderer/vendor
       - name: Package
+        env:
+          CSC_FOR_PULL_REQUEST: 'true'
         run: pnpm exec electron-builder ${{ matrix.target }} --publish never
       - name: The Mac app has a valid ad-hoc signature
         if: runner.os == 'macOS'
