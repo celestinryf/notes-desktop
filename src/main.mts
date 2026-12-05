@@ -35,6 +35,7 @@ import { SelfUpdater, describe as describeUpdate } from './self-update.mts';
 import type { UpdateCheck } from './self-update.mts';
 import { ReleaseUpdater, markStartHidden, takeStartHidden } from './release-update.mts';
 import type { ReleaseClient } from './release-update.mts';
+import { MacZipInstaller, macReleaseClient } from './mac-update.mts';
 import { createRequire } from 'node:module';
 import { run as runGit } from './git-run.mts';
 import { gitBinary } from './git-binary.mts';
@@ -60,10 +61,15 @@ const SELF_UPDATE = UPDATES && !app.isPackaged;
 const RELEASE_UPDATE = UPDATES && app.isPackaged;
 const requireWhenNeeded = createRequire(import.meta.url);
 
-function releaseClient(): ReleaseClient {
+function releaseSource(): { client: ReleaseClient; installsInPlace: boolean } {
   const { autoUpdater }: typeof import('electron-updater') = requireWhenNeeded('electron-updater');
   autoUpdater.on('error', (err) => console.error('[release-update]', err.message));
-  return autoUpdater;
+  if (process.platform === 'win32') return { client: autoUpdater, installsInPlace: true };
+  if (process.platform !== 'darwin') return { client: autoUpdater, installsInPlace: false };
+  const installer = new MacZipInstaller({ execPath: process.execPath, arch: process.arch, workDir: path.join(DATA_DIR, 'mac-update'), pid: process.pid, quit: () => app.quit() });
+  const blocked = installer.blockedBy();
+  if (blocked) { console.error('[release-update] updates come as downloads:', blocked); return { client: autoUpdater, installsInPlace: false }; }
+  return { client: macReleaseClient(autoUpdater, installer), installsInPlace: true };
 }
 const UPDATE_FIRST_CHECK_MS = 30 * 1000;
 const UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
@@ -187,7 +193,7 @@ function main() {
   let quitting = false;
   let pendingOpenNote: string | null = null;
   const updater = new SelfUpdater({ root: APP_ROOT, dataDir: DATA_DIR, git: runGit });
-  const release = RELEASE_UPDATE ? new ReleaseUpdater({ client: releaseClient(), platform: process.platform, openUrl: (url) => shell.openExternal(url) }) : null;
+  const release = RELEASE_UPDATE ? new ReleaseUpdater({ ...releaseSource(), openUrl: (url) => shell.openExternal(url) }) : null;
   let update: UpdateCheck | null = null;
   let updateChecking: Promise<UpdateCheck> | null = null;
   let updateApplying: Promise<{ ok: boolean; error: string | null }> | null = null;

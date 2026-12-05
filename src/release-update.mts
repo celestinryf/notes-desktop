@@ -3,7 +3,7 @@ import path from 'node:path';
 
 interface ReleaseCheckResult {
   isUpdateAvailable: boolean;
-  updateInfo: { version: string };
+  updateInfo: { version: string; files: readonly { url: string; sha512: string; size?: number }[] };
   downloadPromise?: Promise<unknown> | null;
 }
 
@@ -28,7 +28,6 @@ type ApplyKind = 'restart' | 'download';
 interface ReleaseStatus { state: 'unknown' | 'current' | 'behind' | 'error'; message: string; failed: boolean; apply: ApplyKind }
 
 const RELEASES_URL = 'https://github.com/celestinryf/notes-desktop/releases/latest';
-const IN_PLACE_PLATFORMS = new Set(['win32']);
 const START_HIDDEN_FILE = 'start-hidden-once';
 
 function markStartHidden(dataDir: string) {
@@ -49,10 +48,10 @@ class ReleaseUpdater {
   private last: ReleaseCheck = { state: 'unknown' };
   readonly installsInPlace: boolean;
 
-  constructor(opts: { client: ReleaseClient; platform: string; openUrl: (url: string) => unknown }) {
+  constructor(opts: { client: ReleaseClient; installsInPlace: boolean; openUrl: (url: string) => unknown }) {
     this.client = opts.client;
     this.openUrl = opts.openUrl;
-    this.installsInPlace = IN_PLACE_PLATFORMS.has(opts.platform);
+    this.installsInPlace = opts.installsInPlace;
     this.client.autoDownload = this.installsInPlace;
     this.client.autoInstallOnAppQuit = this.installsInPlace;
   }
@@ -116,5 +115,5 @@ function describeRelease(check: ReleaseCheck, auto: boolean): string {
   }
 }
 
-export type { ReleaseClient, ReleaseCheck, ReleaseStatus, ApplyKind };
+export type { ReleaseClient, ReleaseCheckResult, ReleaseCheck, ReleaseStatus, ApplyKind };
 export { ReleaseUpdater, describeRelease, markStartHidden, takeStartHidden, RELEASES_URL, START_HIDDEN_FILE };
