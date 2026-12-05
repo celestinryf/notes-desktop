@@ -148,7 +148,8 @@
       ],
       "icon": "assets/icon-mac.png",
       "category": "public.app-category.productivity",
-      "identity": null
+      "identity": "-",
+      "hardenedRuntime": false
     }
   }
 }
