@@ -133,7 +133,7 @@ interface AppInfo {
   notesDir: string | null; homeVaultId: string | null; movedToFiles: MovedToFiles | null; filesError: string | null;
 }
 interface PageKey { key: string; code: string; ctrl: boolean; shift: boolean; alt: boolean; reload: boolean }
-interface UpdateStatus { state: 'off' | 'unknown' | 'current' | 'behind' | 'diverged' | 'dirty' | 'error'; message: string; failed: boolean }
+interface UpdateStatus { state: 'off' | 'unknown' | 'current' | 'behind' | 'diverged' | 'dirty' | 'error'; message: string; failed: boolean; apply: 'restart' | 'download' }
 interface MovedToFiles { notesDir: string; notes: number; folders: number; links: number; renamed: { kind: 'note' | 'folder'; from: string; to: string }[]; backupDir: string; at: number }
 interface FilesMove { report: MovedToFiles | null; error: string | null }
 type TraceFields = Record<string, string | number | boolean | null>;

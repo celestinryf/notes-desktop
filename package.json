@@ -33,7 +33,10 @@
     "build:app": "node scripts/build-renderer.js",
     "notices": "node scripts/make-notices.js",
     "bench": "node --expose-gc scripts/bench-scale.js",
-    "vendor:katex": "node scripts/vendor-katex.js"
+    "vendor:katex": "node scripts/vendor-katex.js",
+    "dist": "pnpm build && electron-builder --publish never",
+    "dist:dir": "pnpm build && electron-builder --dir --publish never",
+    "test:packaged": "node --test --test-timeout=120000 test/packaged.test.js"
   },
   "devDependencies": {
     "@types/markdown-it": "^14.2.0",
@@ -41,6 +44,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "electron": "^44.10.2",
+    "electron-builder": "26.18.0",
     "esbuild": "^0.28.2",
     "lucide-static": "1.51.0",
     "playwright-core": "^1.49.1",
@@ -73,6 +77,7 @@
     "docx": "9.8.1",
     "docx-preview": "^0.4.1",
     "dugite": "^3.3.2",
+    "electron-updater": "6.8.11",
     "jszip": "3.10.2",
     "katex": "0.19.1",
     "mammoth": "^1.13.0",
@@ -86,5 +91,65 @@
     "turndown": "7.2.4",
     "turndown-plugin-gfm": "1.0.2"
   },
-  "packageManager": "pnpm@12.18.0"
+  "packageManager": "pnpm@12.18.0",
+  "author": "Celestin Ryf",
+  "build": {
+    "appId": "com.celestinryf.notes",
+    "productName": "Notes",
+    "artifactName": "Notes-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/**",
+      "!src/**/*.ts",
+      "!src/**/*.tsx",
+      "src/**/*.d.ts",
+      "!src/editor/**",
+      "!src/docx-view/**",
+      "!src/pdf-view/**",
+      "!src/code/**",
+      "assets/**",
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.txt",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/dugite/git/**"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "celestinryf",
+        "repo": "notes-desktop",
+        "releaseType": "draft"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "shortcutName": "Notes"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "icon": "assets/icon-mac.png",
+      "category": "public.app-category.productivity",
+      "identity": "-",
+      "hardenedRuntime": false
+    }
+  }
 }

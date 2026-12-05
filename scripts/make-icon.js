@@ -4,6 +4,8 @@ const path = require('path');
 const { app, nativeImage } = require('electron');
 const { drawIconBitmap } = require('../src/icon.mts');
 
+const MAC_ICON_SIZE = 1024;
+
 function pngToIco(pngBuffers) {
   const header = Buffer.alloc(6);
   header.writeUInt16LE(0, 0);
@@ -34,6 +36,7 @@ app.whenReady().then(() => {
   const pngs = sizes.map((size) => ({ size, png: nativeImage.createFromBitmap(drawIconBitmap(size), { width: size, height: size }).toPNG() }));
   fs.writeFileSync(path.join(outDir, 'icon.png'), pngs[pngs.length - 1].png);
   fs.writeFileSync(path.join(outDir, 'icon.ico'), pngToIco(pngs));
-  console.log('wrote assets/icon.png and assets/icon.ico');
+  fs.writeFileSync(path.join(outDir, 'icon-mac.png'), nativeImage.createFromBitmap(drawIconBitmap(MAC_ICON_SIZE), { width: MAC_ICON_SIZE, height: MAC_ICON_SIZE }).toPNG());
+  console.log('wrote assets/icon.png, assets/icon.ico and assets/icon-mac.png');
   app.quit();
 });
