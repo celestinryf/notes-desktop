@@ -96,4 +96,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Notes ${TAG#v}" --notes-file <(printf 'Unsigned builds. Windows: SmartScreen may say "Windows protected your PC"; choose More info, then Run anyway. Mac: open the .dmg, drag Notes into Applications, open it once, then allow it in System Settings, Privacy & Security, Open Anyway.\n') dist/*/* dist/SHA256SUMS.txt
+        run: |
+          cat > notes.md <<'NOTES'
+          Unsigned builds.
+
+          Windows: SmartScreen may say "Windows protected your PC". Choose More info, then Run anyway.
+
+          Mac: open the .dmg and drag Notes into Applications. Open it once, then allow it in System Settings, Privacy & Security, Open Anyway.
+          NOTES
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Notes ${TAG#v}" --notes-file notes.md dist/*/* dist/SHA256SUMS.txt
