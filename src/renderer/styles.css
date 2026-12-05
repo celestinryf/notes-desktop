@@ -66,6 +66,7 @@
   --control-h: 28px;
   --row-h: 32px;
   --caption-w: round(up, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)), 1px);
+  --caption-left: env(titlebar-area-x, 0px);
   --cell-w: max(calc(var(--caption-w) / 3), var(--control-h));
   --band-control-h: min(var(--control-h), calc(var(--bar-h) - var(--s2)));
   --tab-min: 120px;
@@ -333,7 +334,7 @@ input[type="range"], input[type="checkbox"], input[type="radio"] { accent-color:
   border-right: 1px solid var(--line);
   min-width: 0;
 }
-.sidebar-top { display: flex; align-items: stretch; height: var(--bar-h); margin: 0 calc(-1 * var(--s2)); flex: none; }
+.sidebar-top { display: flex; align-items: stretch; height: var(--bar-h); margin: 0 calc(-1 * var(--s2)); padding-left: var(--caption-left); flex: none; }
 
 .band-probe { position: fixed; top: 0; left: 0; display: flex; visibility: hidden; pointer-events: none; }
 #captionProbe { width: var(--caption-w); height: var(--bar-h); }
