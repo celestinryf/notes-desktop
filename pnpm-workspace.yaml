@@ -1,4 +1,5 @@
 allowBuilds:
   dugite: true
+  electron-winstaller: false
   esbuild: false
 nodeLinker: hoisted

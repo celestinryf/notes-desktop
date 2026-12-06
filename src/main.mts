@@ -33,6 +33,9 @@ import { PDF_TEXT_MARK_KEY, parsePdfTextMark } from './shared/pdf-text-marks.mts
 import * as claudeBin from './claude-bin.mts';
 import { SelfUpdater, describe as describeUpdate } from './self-update.mts';
 import type { UpdateCheck } from './self-update.mts';
+import { ReleaseUpdater, markStartHidden, takeStartHidden } from './release-update.mts';
+import type { ReleaseClient } from './release-update.mts';
+import { createRequire } from 'node:module';
 import { run as runGit } from './git-run.mts';
 import { gitBinary } from './git-binary.mts';
 import { execFile, execFileSync, spawn } from 'node:child_process';
@@ -45,14 +48,23 @@ interface HiddenPageOptions { isolated?: boolean; javascript?: boolean; allowFil
 
 const APP_ROOT = path.resolve(import.meta.dirname, '..');
 const DATA_DIR = process.env.NOTES_APP_DATA_DIR || path.join(app.getPath('appData'), 'notes-app');
-const START_HIDDEN = process.argv.includes('--hidden') || process.env.NOTES_APP_START_HIDDEN === '1';
+const START_HIDDEN = process.argv.includes('--hidden') || process.env.NOTES_APP_START_HIDDEN === '1' || takeStartHidden(DATA_DIR);
 const SHOW_INACTIVE = process.env.NOTES_APP_INACTIVE === '1';
 if (process.env.NOTES_APP_GHOST === '1') ghostEveryWindow(app);
 const MANAGE_LOGIN_ITEM = process.env.NOTES_APP_NO_LOGIN_ITEM !== '1';
 const USE_RECYCLE_BIN = process.env.NOTES_APP_NO_RECYCLE_BIN !== '1';
 const SYNC_EVERY_MS = 5 * 60 * 1000;
 const SYNC_ON_SHOW_MS = 60 * 1000;
-const SELF_UPDATE = MANAGE_LOGIN_ITEM && process.env.NOTES_APP_NO_SELF_UPDATE !== '1' && !app.isPackaged;
+const UPDATES = MANAGE_LOGIN_ITEM && process.env.NOTES_APP_NO_SELF_UPDATE !== '1';
+const SELF_UPDATE = UPDATES && !app.isPackaged;
+const RELEASE_UPDATE = UPDATES && app.isPackaged;
+const requireWhenNeeded = createRequire(import.meta.url);
+
+function releaseClient(): ReleaseClient {
+  const { autoUpdater }: typeof import('electron-updater') = requireWhenNeeded('electron-updater');
+  autoUpdater.on('error', (err) => console.error('[release-update]', err.message));
+  return autoUpdater;
+}
 const UPDATE_FIRST_CHECK_MS = 30 * 1000;
 const UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
 const UPDATE_QUIET_MS = 60 * 1000;
@@ -175,6 +187,7 @@ function main() {
   let quitting = false;
   let pendingOpenNote: string | null = null;
   const updater = new SelfUpdater({ root: APP_ROOT, dataDir: DATA_DIR, git: runGit });
+  const release = RELEASE_UPDATE ? new ReleaseUpdater({ client: releaseClient(), platform: process.platform, openUrl: (url) => shell.openExternal(url) }) : null;
   let update: UpdateCheck | null = null;
   let updateChecking: Promise<UpdateCheck> | null = null;
   let updateApplying: Promise<{ ok: boolean; error: string | null }> | null = null;
@@ -184,13 +197,17 @@ function main() {
   let updateRetryTimer: NodeJS.Timeout | undefined;
 
   const autoUpdate = () => store.settings.autoUpdate;
-  const behindUpdate = () => update && update.state === 'behind' ? update : null;
+  function pendingUpdate(): string | null {
+    if (release) return release.pending();
+    return update && update.state === 'behind' ? update.target : null;
+  }
 
   function updateStatus(): UpdateStatus {
-    if (!SELF_UPDATE) return { state: 'off', message: 'Notes does not update itself in this mode.', failed: false };
-    if (!update) return { state: 'unknown', message: 'Notes has not checked for updates yet.', failed: false };
+    if (release) return release.status(autoUpdate());
+    if (!SELF_UPDATE) return { state: 'off', message: 'Notes does not update itself in this mode.', failed: false, apply: 'restart' };
+    if (!update) return { state: 'unknown', message: 'Notes has not checked for updates yet.', failed: false, apply: 'restart' };
     const failed = update.state === 'behind' && updater.failedFor(update.target);
-    return { state: update.state, message: describeUpdate(update, { failed, auto: autoUpdate() }), failed };
+    return { state: update.state, message: describeUpdate(update, { failed, auto: autoUpdate() }), failed, apply: 'restart' };
   }
 
   function flushUpdateNotices() {
@@ -220,11 +237,15 @@ function main() {
     return updateChecking;
   }
 
+  async function refreshAnyUpdate() {
+    if (release) { await release.check(); refreshTray(); return; }
+    if (SELF_UPDATE) await refreshUpdate();
+  }
+
   async function checkForUpdate(announce: 'always' | 'when-behind') {
-    const result = await refreshUpdate();
-    if (announce === 'always' || result.state === 'behind') announceUpdate();
+    await refreshAnyUpdate();
+    if (announce === 'always' || pendingUpdate()) announceUpdate();
     maybeRelaunchForUpdate();
-    return result;
   }
 
   function updateRelaunchBlockedBy(target: string): string | null {
@@ -234,7 +255,7 @@ function main() {
     if (BrowserWindow.getFocusedWindow()) return 'a sticky has focus';
     if (live.sessions.size) return 'a live session is open';
     if (botChild) return 'the agent panel is running';
-    return updater.holdOff(target);
+    return release ? null : updater.holdOff(target);
   }
 
   function retryRelaunchLater() {
@@ -244,9 +265,9 @@ function main() {
 
   function maybeRelaunchForUpdate() {
     clearTimeout(updateRetryTimer);
-    const behind = behindUpdate();
-    if (!SELF_UPDATE || updateApplying || quitting || !behind) return;
-    if (updateRelaunchBlockedBy(behind.target)) retryRelaunchLater();
+    const target = pendingUpdate();
+    if (!UPDATES || updateApplying || quitting || !target || (release && !release.installsInPlace)) return;
+    if (updateRelaunchBlockedBy(target)) retryRelaunchLater();
     else applyUpdate({ visible: false, auto: true }).catch(() => {});
   }
 
@@ -255,7 +276,18 @@ function main() {
     return updateApplying;
   }
 
+  function installRelease(source: ReleaseUpdater, visible: boolean): { ok: boolean; error: string | null } {
+    if (!source.installsInPlace) return source.apply();
+    if (!source.pending()) return source.apply();
+    if (!visible) markStartHidden(DATA_DIR);
+    quitting = true;
+    const res = source.apply();
+    if (!res.ok) quitting = false;
+    return res;
+  }
+
   async function launchUpdate(opts: { visible: boolean; auto?: boolean }): Promise<{ ok: boolean; error: string | null }> {
+    if (release) return installRelease(release, opts.visible);
     if (!SELF_UPDATE) return { ok: false, error: 'Notes does not update itself in this mode' };
     const fresh = await refreshUpdate();
     if (fresh.state !== 'behind') return { ok: false, error: describeUpdate(fresh, { failed: false, auto: autoUpdate() }) };
@@ -585,7 +617,7 @@ function main() {
       { label: 'Always on top', type: 'checkbox', checked: !!store.settings.alwaysOnTop, click: (item) => { try { store.setSettings({ alwaysOnTop: item.checked }); if (win) win.setAlwaysOnTop(item.checked); } catch (_) {  } broadcastSettings(); refreshTray(); } },
       { label: 'Open data folder', click: () => shell.openPath(DATA_DIR) },
       { type: 'separator' },
-      ...(behindUpdate() ? [{ label: 'Update and restart Notes', click: () => applyUpdate({ visible: !!(win && !win.isDestroyed() && win.isVisible()) }) }] : []),
+      ...(pendingUpdate() ? [{ label: release && !release.installsInPlace ? 'Download the new Notes' : 'Update and restart Notes', click: () => applyUpdate({ visible: !!(win && !win.isDestroyed() && win.isVisible()) }) }] : []),
       { label: 'Quit Notes', click: () => { quitting = true; app.quit(); } },
     ]));
   }
@@ -1349,7 +1381,7 @@ function main() {
   handle('git:status', () => git.status());
   handle('git:commit', () => git.commit('manual commit'));
   handle('update:status', () => updateStatus());
-  handle('update:check', async () => { if (SELF_UPDATE) await refreshUpdate(); return updateStatus(); });
+  handle('update:check', async () => { await refreshAnyUpdate(); return updateStatus(); });
   handle('update:apply', () => applyUpdate({ visible: true }));
   handle('git:push', () => git.push());
   handle('git:history', (_e, limit) => git.history(limit));
@@ -1875,8 +1907,8 @@ function main() {
     if (!store.saveBlocked && process.env.NOTES_APP_NO_INDEX !== '1') step('search index', () => searchIndex.start());
     step('stickies', () => stickies.restoreAll());
     step('reminders', () => reminders.start());
-    if (SELF_UPDATE) {
-      updater.rememberRunning().catch(() => {});
+    if (SELF_UPDATE) updater.rememberRunning().catch(() => {});
+    if (UPDATES) {
       setTimeout(() => { checkForUpdate('when-behind').catch(() => {}); }, UPDATE_FIRST_CHECK_MS);
       setInterval(() => { checkForUpdate('when-behind').catch(() => {}); }, UPDATE_EVERY_MS);
     }

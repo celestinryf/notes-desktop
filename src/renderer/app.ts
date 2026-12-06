@@ -2786,7 +2786,11 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
   let appUpdate: UpdateStatus | null = null;
   function showUpdateStatus(status: UpdateStatus) {
     appUpdate = status;
-    toast(status.message, status.state === 'behind' && !status.failed ? { label: 'Restart now', run: applyUpdate } : undefined);
+    toast(status.message, status.state === 'behind' && !status.failed ? { label: status.apply === 'download' ? 'Download' : 'Restart now', run: applyUpdate } : undefined);
+  }
+  function updateCommandTitle(status: UpdateStatus | null) {
+    if (status && status.apply === 'download') return 'Download the new Notes';
+    return status && status.failed ? 'Retry the update and restart Notes' : 'Update and restart Notes';
   }
   async function checkForUpdates() {
     toast('Checking for updates…');
@@ -3055,7 +3059,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
       cmd('list', 'View', el.app.classList.contains('list-collapsed') ? 'Show the note list' : 'Hide the note list', 'list', 'Ctrl+Shift+\\', toggleList, !GUEST),
       cmd('tree-show-all', 'View', 'Show every note in this folder', 'list', '', () => showWholeLevel(state.view === 'folder' ? state.folderId : null), !GUEST && treeModeActive() && !!moreRow(state.view === 'folder' ? state.folderId : null), 'see more'),
       cmd('update-check', 'App', 'Check for updates', 'refresh-cw', '', checkForUpdates, !GUEST, 'update version upgrade pull'),
-      cmd('update-apply', 'App', appUpdate && appUpdate.failed ? 'Retry the update and restart Notes' : 'Update and restart Notes', 'download', '', applyUpdate, !GUEST && !!appUpdate && appUpdate.state === 'behind', 'update version upgrade restart retry'),
+      cmd('update-apply', 'App', updateCommandTitle(appUpdate), 'download', '', applyUpdate, !GUEST && !!appUpdate && appUpdate.state === 'behind', 'update version upgrade restart retry'),
       cmd('tips-again', 'App', 'Show the tips again', 'message-square', '', () => { hints.dismiss(); hints.forget(); toast('The tips will show again as you go.'); }, !GUEST && !!state.settings && state.settings.hintsShown.length > 0, 'hints help'),
       cmd('list-mode', 'View', settingsNow().listMode === 'tree' ? 'Note list: show as a list' : 'Note list: show folders with their notes', settingsNow().listMode === 'tree' ? 'list' : 'folder-open', '', () => updateSettings({ listMode: settingsNow().listMode === 'tree' ? 'list' : 'tree' }).then(() => refresh({ keepEditor: true })), !GUEST, 'tree outline view'),
       cmd('focus', 'View', 'Focus: hide the sidebar and the list', 'eye', '', () => updateSettings({ sidebarCollapsed: true, listCollapsed: true }), !GUEST && !(settingsNow().sidebarCollapsed && settingsNow().listCollapsed), 'zen distraction free writing'),
