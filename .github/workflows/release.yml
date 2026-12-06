@@ -11,6 +11,10 @@ on:
       - pnpm-lock.yaml
       - src/main.mts
       - src/release-update.mts
+      - src/mac-update.mts
+      - scripts/merge-mac-feeds.js
+      - scripts/make-cask.js
+      - test/mac-update.test.js
       - test/packaged.test.js
 
 permissions:
@@ -71,6 +75,9 @@ jobs:
       - name: Test the packaged app
         if: runner.os == 'macOS'
         run: pnpm test:packaged
+      - name: Test the Mac self-update on the real package
+        if: runner.os == 'macOS'
+        run: node --test test/unit/mac-update.test.js test/unit/merge-mac-feeds.test.js test/unit/make-cask.test.js test/mac-update.test.js
       - name: Install silently and test the installed app
         if: runner.os == 'Windows'
         shell: pwsh
@@ -103,8 +110,15 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
-      - name: Keep one latest-mac.yml (the Apple silicon one)
-        run: rm -f dist/mac-x64/latest-mac.yml
+      - uses: actions/checkout@v7
+        with:
+          path: source
+      - name: One latest-mac.yml for both Mac chips
+        run: |
+          node source/scripts/merge-mac-feeds.js latest-mac.yml dist/mac-arm64/latest-mac.yml dist/mac-x64/latest-mac.yml
+          rm dist/mac-arm64/latest-mac.yml dist/mac-x64/latest-mac.yml
+          mv latest-mac.yml dist/mac-arm64/latest-mac.yml
+          cat dist/mac-arm64/latest-mac.yml
       - name: Checksums
         run: cd dist && find . -type f ! -name '*.yml' ! -name '*.blockmap' -exec sha256sum {} + | sed 's#  \./[^/]*/#  #' > SHA256SUMS.txt && cat SHA256SUMS.txt
       - name: Publish the release
@@ -118,5 +132,28 @@ jobs:
           Windows: SmartScreen may say "Windows protected your PC". Choose More info, then Run anyway.
 
           Mac: open the .dmg and drag Notes into Applications. Open it once, then allow it in System Settings, Privacy & Security, Open Anyway. If macOS only offers Move to Trash, run this in Terminal and open Notes again: xattr -dr com.apple.quarantine /Applications/Notes.app
+          From then on Notes updates itself.
+
+          Mac with Homebrew: brew install --cask celestinryf/notes/notes
           NOTES
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Notes ${TAG#v}" --notes-file notes.md dist/*/* dist/SHA256SUMS.txt
+      - name: Update the Homebrew tap
+        env:
+          TAP_KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$TAP_KEY" > ~/.ssh/tap_key
+          chmod 600 ~/.ssh/tap_key
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/tap_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          git clone git@github.com:celestinryf/homebrew-notes.git tap
+          version="${TAG#v}"
+          mkdir -p tap/Casks
+          node source/scripts/make-cask.js "$version" "dist/mac-arm64/Notes-$version-mac-arm64.zip" "dist/mac-x64/Notes-$version-mac-x64.zip" > tap/Casks/notes.rb
+          cat tap/Casks/notes.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/notes.rb
+          git commit -m "notes $version"
+          git push origin HEAD:main
