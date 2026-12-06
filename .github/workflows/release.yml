@@ -55,10 +55,19 @@ jobs:
       - name: Package
         env:
           CSC_FOR_PULL_REQUEST: 'true'
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: pnpm exec electron-builder ${{ matrix.target }} --publish never
-      - name: The Mac app has a valid ad-hoc signature
+      - name: The Mac app has a valid ad-hoc signature, also inside the dmg and the zip
         if: runner.os == 'macOS'
-        run: codesign --verify --deep --strict --verbose=2 release/mac*/Notes.app
+        run: |
+          codesign --verify --deep --strict --verbose=2 release/mac*/Notes.app
+          mount=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" release/Notes-*.dmg
+          codesign --verify --deep --strict --verbose=2 "$mount/Notes.app"
+          hdiutil detach "$mount"
+          unzipped=$(mktemp -d)
+          ditto -x -k release/Notes-*-mac-*.zip "$unzipped"
+          codesign --verify --deep --strict --verbose=2 "$unzipped/Notes.app"
       - name: Test the packaged app
         if: runner.os == 'macOS'
         run: pnpm test:packaged
@@ -108,6 +117,6 @@ jobs:
 
           Windows: SmartScreen may say "Windows protected your PC". Choose More info, then Run anyway.
 
-          Mac: open the .dmg and drag Notes into Applications. Open it once, then allow it in System Settings, Privacy & Security, Open Anyway.
+          Mac: open the .dmg and drag Notes into Applications. Open it once, then allow it in System Settings, Privacy & Security, Open Anyway. If macOS only offers Move to Trash, run this in Terminal and open Notes again: xattr -dr com.apple.quarantine /Applications/Notes.app
           NOTES
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Notes ${TAG#v}" --notes-file notes.md dist/*/* dist/SHA256SUMS.txt
