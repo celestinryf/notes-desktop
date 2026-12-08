@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 
 let createHints, HINT_MS;
 test.before(async () => { ({ createHints, HINT_MS } = await import('../../src/renderer/hints.ts')); });
+test.beforeEach((t) => t.mock.timers.enable({ apis: ['setTimeout'] }));
 
 function harness(seen) {
   const calls = { shown: [], hidden: 0, remembered: [] };
@@ -18,7 +19,6 @@ function harness(seen) {
 }
 
 test('a tip shows once, is remembered, and goes away after five seconds', (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { hints, calls, ids } = harness([]);
   assert.equal(HINT_MS, 5000);
   assert.equal(hints.hint('a', 'First tip'), true);
@@ -33,7 +33,6 @@ test('a tip shows once, is remembered, and goes away after five seconds', (t) =>
 });
 
 test('a second tip replaces the first and restarts the clock; a click dismisses at once', (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { hints, calls, ids } = harness(['old']);
   hints.hint('a', 'A');
   t.mock.timers.tick(3000);
