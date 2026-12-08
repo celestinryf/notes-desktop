@@ -3,7 +3,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { execFileSync, spawn } = require('child_process');
+const { execFile, execFileSync, spawn } = require('child_process');
+const { promisify } = require('util');
 const { cleanEnv, SelfUpdater, installersFor } = require('../../src/self-update.mts');
 const { git, sh, commitIn, makeRepos, switchToPnpm } = require('../helpers/git-repos');
 const { tmpDir, cleanup } = require('../helpers/tmp');
@@ -39,6 +40,7 @@ const resultOf = (r) => JSON.parse(fs.readFileSync(path.join(r.dataDir, 'self-up
 const INSTALL = 'install --no-audit --no-fund --no-progress --loglevel=error|';
 const PNPM_INSTALL = 'install --frozen-lockfile --loglevel=error|';
 const fastEnv = () => Object.assign({}, process.env, { NOTES_UPDATE_EXIT_WAIT_MS: '300', NOTES_UPDATE_SETTLE_MS: '50', NOTES_UPDATE_LOCK_RETRY_MS: '50' });
+const runHelper = (jobFile, opts) => promisify(execFile)(process.execPath, [HELPER, jobFile], Object.assign({ encoding: 'utf8', env: fastEnv() }, opts));
 const startMarker = (r, name) => ({ marker: path.join(r.base, name), args: ['-e', 'require("fs").writeFileSync(process.argv[1], process.cwd())', path.join(r.base, name)] });
 async function waitForFile(file) {
   for (let i = 0; i < 50 && !fs.existsSync(file); i++) await new Promise((res) => setTimeout(res, 100));
@@ -353,12 +355,12 @@ test('the helper run as a script waits for the pid, updates, writes the result, 
   const waiter = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300)'], { stdio: 'ignore' });
   const jobFile = path.join(r.dataDir, 'self-update-job.json');
   fs.writeFileSync(jobFile, JSON.stringify(job(r, { pid: waiter.pid, target, args })));
-  assert.equal(execFileSync(process.execPath, [HELPER, jobFile], { encoding: 'utf8', cwd: r.base, env: fastEnv() }), '');
+  assert.equal((await runHelper(jobFile, { cwd: r.base })).stdout, '');
   assert.equal(resultOf(r).ok, true);
   assert.equal(resultOf(r).to, target);
   assert.equal(sh(['rev-parse', 'HEAD'], r.checkout), target);
   assert.ok(await waitForFile(marker));
-  assert.equal(fs.readFileSync(marker, 'utf8'), r.checkout);
+  assert.equal(fs.realpathSync(fs.readFileSync(marker, 'utf8')), fs.realpathSync(r.checkout), 'the app starts in the checkout; macOS reports /var temp folders as /private/var');
   assert.equal(fs.existsSync(jobFile), false);
   assert.match(logOf(r), /waiting for pid \d+[\s\S]*checkout at [0-9a-f]{7}[\s\S]*started /);
 });
@@ -369,7 +371,7 @@ test('the helper starts the app again even when the update itself throws', async
   const jobFile = path.join(r.dataDir, 'job.json');
   const waiter = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 100)'], { stdio: 'ignore' });
   fs.writeFileSync(jobFile, JSON.stringify(job(r, { pid: waiter.pid, target: 'x', root: tmpDir('notes-not-a-repo-'), args })));
-  execFileSync(process.execPath, [HELPER, jobFile], { encoding: 'utf8', env: fastEnv() });
+  await runHelper(jobFile);
   assert.equal(resultOf(r).ok, false);
   assert.match(resultOf(r).error, /rev-parse failed/);
   assert.ok(await waitForFile(marker), 'Notes came back');
@@ -382,7 +384,7 @@ test('the helper gives up without touching the checkout when Notes does not exit
   const { marker, args } = startMarker(r, 'started.txt');
   const jobFile = path.join(r.dataDir, 'job.json');
   fs.writeFileSync(jobFile, JSON.stringify(job(r, { pid: process.pid, target, args })));
-  execFileSync(process.execPath, [HELPER, jobFile], { encoding: 'utf8', env: fastEnv() });
+  await runHelper(jobFile);
   assert.equal(resultOf(r).ok, false);
   assert.equal(resultOf(r).transient, true);
   assert.match(resultOf(r).error, /did not exit/);

@@ -258,6 +258,23 @@ test('vault scan: an unavailable folder removes nothing; an external rename keep
   assert.ok(fs.existsSync(path.join(dir, 'Projects', 'Roadmap.md')), 'live file untouched');
 });
 
+test('no vault and no notes folder may sit inside a vault or hold one', () => {
+  const dir = makeVaultDir();
+  const store = new Store(tmp()).load();
+  const projects = store.addVault({ path: path.join(dir, 'Projects'), name: 'Projects' });
+  const overlaps = { code: 'EOVERLAP', message: /overlaps the vault "Projects"/ };
+  assert.throws(() => store.addVault({ path: dir }), overlaps, 'a folder holding a vault');
+  assert.throws(() => store.addVault({ path: path.join(dir, 'Projects', 'Deep') }), overlaps, 'a folder inside a vault');
+  const homeInside = path.join(dir, 'Projects', 'Deep', 'Home');
+  assert.throws(() => store.addHomeVault(homeInside), overlaps);
+  assert.equal(fs.existsSync(homeInside), false, 'a refused notes folder is not created');
+  assert.throws(() => store.moveIntoHome(dir), overlaps);
+  assert.equal(store.addVault({ path: path.join(dir, 'Projects') }).id, projects.id, 'the same folder again is the same vault');
+  fs.mkdirSync(path.join(dir, 'Projects2'));
+  assert.notEqual(store.addVault({ path: path.join(dir, 'Projects2') }).id, projects.id, 'a sibling whose name starts the same is not inside');
+  assert.equal(store.vaults.length, 2);
+});
+
 test('a file changed on disk is not overwritten by a stale save unless forced', async () => {
   const dir = makeVaultDir();
   const store = new Store(tmp()).load();

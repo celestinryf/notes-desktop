@@ -1651,8 +1651,7 @@ class Store {
     const now = this.now();
     const vault = sanitizeVault({ path: dir, name: 'Notes', home: true, autoSync: false, id: crypto.randomUUID(), createdAt: now }, now);
     if (!vault) throw new Error('The notes folder needs a path.');
-    const inside = (a: string, b: string) => (F.pathKey(a) + path.sep).startsWith(F.pathKey(b) + path.sep);
-    const overlap = this.vaults.find((v) => inside(vault.path, v.path) || inside(v.path, vault.path));
+    const overlap = this._overlappingVault(vault.path);
     if (overlap) throw Object.assign(new Error('The notes folder overlaps the vault "' + overlap.name + '".'), { code: 'EOVERLAP' });
     fs.mkdirSync(vault.path, { recursive: true });
     const marker = path.join(vault.path, MOVING_MARKER);
@@ -1854,13 +1853,17 @@ class Store {
   addHomeVault(dir: string) {
     const existing = this.homeVault();
     if (existing) return existing;
-    fs.mkdirSync(dir, { recursive: true });
     const vault = sanitizeVault({ path: dir, name: 'Notes', home: true, autoSync: false, id: crypto.randomUUID(), createdAt: this.now() }, this.now());
     if (!vault) throw new Error('The notes folder needs a path.');
-    const inside = (a: string, b: string) => (F.pathKey(a) + path.sep).startsWith(F.pathKey(b) + path.sep);
-    const overlap = this.vaults.find((v) => inside(vault.path, v.path) || inside(v.path, vault.path));
+    const overlap = this._overlappingVault(vault.path);
     if (overlap) throw Object.assign(new Error('The notes folder overlaps the vault "' + overlap.name + '".'), { code: 'EOVERLAP' });
+    fs.mkdirSync(vault.path, { recursive: true });
     return this._change({ vaults: true }, () => { this.vaults.push(vault); return vault; });
+  }
+
+  _overlappingVault(dir: string) {
+    const key = F.pathKey(dir) + '\\';
+    return this.vaults.find((v) => { const other = F.pathKey(v.path) + '\\'; return key.startsWith(other) || other.startsWith(key); });
   }
 
   folderDir(folderId: string) {
@@ -1874,8 +1877,7 @@ class Store {
     if (!fs.existsSync(vault.path) || !fs.statSync(vault.path).isDirectory()) throw Object.assign(new Error('Folder not found: ' + vault.path), { code: 'ENOENT' });
     const dup = this.vaults.find((v) => F.pathKey(v.path) === F.pathKey(vault.path));
     if (dup) return dup;
-    const inside = (a: string, b: string) => (F.pathKey(a) + path.sep).startsWith(F.pathKey(b) + path.sep);
-    const overlap = this.vaults.find((v) => inside(vault.path, v.path) || inside(v.path, vault.path));
+    const overlap = this._overlappingVault(vault.path);
     if (overlap) throw Object.assign(new Error('That folder overlaps the vault "' + overlap.name + '"; one vault cannot sit inside another.'), { code: 'EOVERLAP' });
     return this._change({ vaults: true, folders: true }, () => {
       this.vaults.push(vault);

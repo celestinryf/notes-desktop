@@ -2,7 +2,7 @@ import path from 'node:path';
 
 type Shortcut = { target: string, args?: string, appUserModelId?: string };
 
-const samePath = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+const samePath = (a: string, b: string) => path.win32.resolve(a).toLowerCase() === path.win32.resolve(b).toLowerCase();
 const unquote = (s: string) => s.trim().replace(/^"(.*)"$/, '$1');
 
 function needsAppId(link: Shortcut, execPath: string, root: string, appId: string) {

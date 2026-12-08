@@ -13,6 +13,11 @@ try { execFileSync('git', ['--version'], { stdio: 'ignore' }); } catch (_) { git
 
 const { tmpDir } = require('../helpers/tmp');
 const tmp = () => tmpDir('notes-git-');
+async function firstCommit(commit) {
+  for (let i = 0; i < 400 && commit.mock.callCount() === 0; i++) await new Promise((r) => setTimeout(r, 25));
+  assert.ok(commit.mock.callCount() > 0, 'a version was started');
+  return commit.mock.calls[0].result;
+}
 const git = (dir, args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
 
 test('commits snapshots of notes.json into <data>/history, skips empty commits, keeps the data folder repo-free', { skip: !gitAvailable && 'git not installed' }, async () => {
@@ -278,15 +283,15 @@ test('files outside the notes folder keep their history by id at .linked, and a 
   assert.match(hashed[0] + hashed[2], /^[0-9a-f]{80}$/, 'the rest of the batch is still hashed');
 });
 
-test('typing with short pauses makes no version; one comes after the quiet, and a pause, a blur or a note switch has no say', { skip: !gitAvailable && 'git not installed' }, async () => {
+test('typing with short pauses makes no version; one comes after the quiet, and a pause, a blur or a note switch has no say', { skip: !gitAvailable && 'git not installed' }, async (t) => {
   const dir = tmp();
   const write = (v, body) => fs.writeFileSync(path.join(dir, 'notes.json'), JSON.stringify({ v, notes: [{ id: 'n1', body }] }));
   write(1, '');
   const sync = new GitSync(dir, { timing: { quietMs: 2500, maxWaitMs: 60000 } });
   await sync.configure({ gitEnabled: true, gitRemote: '' });
+  const commit = t.mock.method(sync, 'commit');
   const settle = (ms) => new Promise((r) => setTimeout(r, ms));
   const commits = () => sync.status().commits;
-  const untilCommits = async (n) => { for (let i = 0; i < 100 && commits() !== n; i++) await settle(50); assert.equal(commits(), n); };
 
   const sentences = ['Half a sent', 'Half a sentence, finished.', 'Half a sentence, finished.\n\nA new paragraph.', 'Half a sentence, finished.\n\nA new paragraph. And mo'];
   for (let i = 0; i < sentences.length; i++) {
@@ -298,7 +303,8 @@ test('typing with short pauses makes no version; one comes after the quiet, and 
   }
   for (const gone of ['attentionLost', 'attentionBack', 'settle']) assert.equal(typeof sync[gone], 'undefined');
 
-  await untilCommits(1);
+  await firstCommit(commit);
+  assert.equal(commits(), 1, sync.status().lastError || '');
   assert.equal(sync.status().pending, false);
   assert.equal(await sync.eachNotesAt([(await sync.history(1))[0].hash], (_i, text) => { assert.match(text, /And mo/); }), true);
   await settle(400);
@@ -306,18 +312,20 @@ test('typing with short pauses makes no version; one comes after the quiet, and 
   await sync.flush();
 });
 
-test('continuous typing still gets a version at the cap', { skip: !gitAvailable && 'git not installed' }, async () => {
+test('continuous typing still gets a version at the cap', { skip: !gitAvailable && 'git not installed' }, async (t) => {
   const dir = tmp();
   fs.writeFileSync(path.join(dir, 'notes.json'), '{"v":1}');
   const sync = new GitSync(dir, { timing: { quietMs: 5000, maxWaitMs: 600 } });
   await sync.configure({ gitEnabled: true, gitRemote: '' });
-  for (let i = 2; i < 12 && sync.status().commits === 0; i++) {
+  const commit = t.mock.method(sync, 'commit');
+  for (let i = 2; i < 12 && commit.mock.callCount() === 0; i++) {
     fs.writeFileSync(path.join(dir, 'notes.json'), '{"v":' + i + '}');
     sync.noteChanged();
     await new Promise((r) => setTimeout(r, 150));
   }
-  for (let i = 0; i < 100 && sync.status().commits !== 1; i++) await new Promise((r) => setTimeout(r, 50));
-  assert.equal(sync.status().commits, 1);
+  assert.equal(commit.mock.callCount(), 1, 'the cap started a version while the typing went on');
+  await firstCommit(commit);
+  assert.equal(sync.status().commits, 1, sync.status().lastError || '');
   await sync.flush();
 });
 
@@ -367,13 +375,14 @@ test('built without a debounce, history uses the default version timing; a debou
   assert.equal(new GitSync(tmp(), { debounceMs: 10, timing: { quietMs: 99 } }).clock.timing.quietMs, 99);
 });
 
-test('a failed commit attempt restarts the wait cap instead of leaving every later change due at once', { skip: !gitAvailable && 'git not installed' }, async () => {
+test('a failed commit attempt restarts the wait cap instead of leaving every later change due at once', { skip: !gitAvailable && 'git not installed' }, async (t) => {
   const dir = tmp();
   fs.writeFileSync(path.join(dir, 'notes.json'), '{"v":1}');
   const sync = new GitSync(dir, { timing: { quietMs: 20, maxWaitMs: 500 }, beforeSnapshot: () => { throw new Error('no snapshot today'); } });
   await sync.configure({ gitEnabled: true, gitRemote: '' });
+  const commit = t.mock.method(sync, 'commit');
   sync.noteChanged();
-  for (let i = 0; i < 100 && !/no snapshot today/.test(sync.status().lastError || ''); i++) await new Promise((r) => setTimeout(r, 50));
+  await firstCommit(commit);
   assert.match(sync.status().lastError, /no snapshot today/);
   assert.equal(sync.clock.pendingSince, null);
   await sync.flush();

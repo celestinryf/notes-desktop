@@ -75,7 +75,25 @@ test('copies written at the same second sort by name, newest stamp first', () =>
   fs.writeFileSync(file, '%PDF-1.4 v1');
   fs.utimesSync(file, same, same);
   const b = versions.backUpBeforeWrite(file).name;
-  assert.deepEqual(versions.list(file).map((v) => v.name), [a, b].sort().reverse());
+  assert.deepEqual(versions.list(file).map((v) => v.name), [b, a]);
+});
+
+test('copies made in the same millisecond stay in the order they were made, for listing, pruning and the burst copy', (t) => {
+  const { file, versions } = setup(3);
+  const same = new Date(Date.now() - 60000);
+  t.mock.method(Date, 'now', () => Date.parse('2026-12-05T10:32:44.048Z'));
+  const names = [];
+  for (let i = 1; i <= 12; i++) {
+    fs.writeFileSync(file, '%PDF-1.4 v' + i);
+    fs.utimesSync(file, same, same);
+    names.push(versions.backUpBeforeWrite(file).name);
+  }
+  assert.deepEqual(names.slice(0, 3), ['2026-12-05T10-32-44-048Z.pdf', '2026-12-05T10-32-44-048Z-2.pdf', '2026-12-05T10-32-44-048Z-3.pdf']);
+  assert.equal(new Set(names).size, 12, 'a name freed by pruning is never given to a newer copy');
+  assert.deepEqual(versions.list(file).map((v) => v.name), [names[11], names[10], names[9], names[0]]);
+  assert.equal(fs.readFileSync(versions.pathOf(file, names[11]), 'utf8'), '%PDF-1.4 v12');
+  versions.noteWritten(file);
+  assert.deepEqual(versions.backUpBeforeWrite(file, { coalesce: true }), { first: false, name: names[11], kept: false });
 });
 
 test('backing up a file that is gone throws and leaves no copy', () => {
@@ -96,7 +114,7 @@ test('old copies are pruned to the limit, and the session original stays beyond 
   const names = fs.readdirSync(versions.dirFor(file)).sort();
   assert.ok(names.includes(original));
   assert.equal(names.length, 4);
-  assert.deepEqual(names.filter((n) => n !== original), later.slice(-3));
+  assert.deepEqual(names.filter((n) => n !== original), later.slice(-3).sort());
 });
 
 test('a fresh session treats the oldest surviving copy like any other', () => {

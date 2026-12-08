@@ -41,7 +41,8 @@ test('fileFor maps addresses to files inside the page folder only', () => {
   assert.equal(fileAt(origin + '/..%2fsecret.txt'), null, 'an escaped slash cannot climb out');
   assert.equal(fileAt(origin + '/data/..%2f..%2fsecret.txt'), null);
   assert.equal(fileAt(origin + '/..%5C..%5Csecret.txt'), null);
-  assert.equal(fileAt(origin + '/C:%5CWindows%5Cwin.ini'), null);
+  if (process.platform === 'win32') assert.equal(fileAt(origin + '/C:%5CWindows%5Cwin.ini'), null);
+  else assert.equal(fileAt(origin + '/C:%5CWindows%5Cwin.ini'), path.join(dir, 'C:\\Windows\\win.ini'), 'outside Windows a backslash is part of a name, so this stays in the folder');
   assert.equal(fileAt(origin + '/'), null, 'the folder itself is not a file');
   assert.equal(fileAt(origin + '/bad%zz'), null, 'a broken escape is refused');
   assert.equal(fileAt(origin + '/a%00b'), null);
