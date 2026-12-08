@@ -144,7 +144,9 @@ test('restore() with a busy remembered port falls back to a free port instead of
   const busyPort = blocker.address().port;
   hostStore.setLive(note.id, { role: 'host', url: 'http://127.0.0.1:' + busyPort + '/live/' + 'a'.repeat(32), token: 'a'.repeat(32), port: busyPort });
   const live = new LiveShare(hostStore, {});
-  const done = await Promise.race([live.restore().then(() => 'restored'), new Promise((r) => setTimeout(() => r('hung'), 5000))]);
+  let hung;
+  const done = await Promise.race([live.restore().then(() => 'restored'), new Promise((r) => { hung = setTimeout(() => r('hung'), 5000); })]);
+  clearTimeout(hung);
   assert.equal(done, 'restored');
   const s = live.statusOf(note.id);
   assert.ok(s && s.url && !s.url.includes(':' + busyPort + '/'), 'moved to another port: ' + (s && s.url));
@@ -169,7 +171,8 @@ test('a malformed request to a live host gets a response instead of an unhandled
     s.on('data', (d) => (text += d));
     s.on('end', () => resolve(parseInt((text.match(/^HTTP\/1\.1 (\d+)/) || [])[1], 10)));
     s.on('error', reject);
-    setTimeout(() => { s.destroy(); resolve(0); }, 3000);
+    const giveUp = setTimeout(() => { s.destroy(); resolve(0); }, 3000);
+    s.on('close', () => clearTimeout(giveUp));
   });
   await new Promise((r) => setTimeout(r, 50));
   process.off('unhandledRejection', onRej);
