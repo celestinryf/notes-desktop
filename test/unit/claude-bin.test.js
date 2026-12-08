@@ -44,8 +44,18 @@ test('a shim pointing at a cli.js runs under node; a .js override does too; a mi
   assert.equal(CB.resolveClaude({ pathDirs: [tmp()], home: tmp() }), null);
   const broken = tmp();
   if (win) fs.writeFileSync(path.join(broken, 'claude.cmd'), '"%dp0%\\nowhere\\claude.exe" %*\r\n');
-  else fs.writeFileSync(path.join(broken, 'claude'), 'exec node "$basedir/nowhere/cli.js"\n');
+  else fs.writeFileSync(path.join(broken, 'claude'), '#!/bin/sh\nexec node "$basedir/nowhere/cli.js"\n', { mode: 0o755 });
   assert.equal(CB.resolveClaude({ pathDirs: [broken], home: tmp() }), null);
+});
+
+test('a program that is not a shell shim is run as it is, even when it mentions $basedir', { skip: win && 'unix programs' }, () => {
+  const bin = tmp();
+  const program = path.join(bin, 'claude');
+  fs.writeFileSync(path.join(bin, 'cli.js'), '// cli');
+  fs.writeFileSync(program, '#!/usr/bin/env node\nconst shim = "$basedir/cli.js";\n', { mode: 0o755 });
+  assert.deepEqual(CB.resolveClaude({ pathDirs: [bin], home: tmp() }), { file: program, isScript: false });
+  fs.writeFileSync(program, '\x7fELF\x02\x01\x01\0$basedir/cli.js', { mode: 0o755 });
+  assert.deepEqual(CB.resolveClaude({ pathDirs: [bin], home: tmp() }), { file: program, isScript: false });
 });
 
 test('an nvm-style shim that mentions a sibling node.exe still resolves to the script; .json never matches .js', { skip: !win && 'windows shim' }, () => {

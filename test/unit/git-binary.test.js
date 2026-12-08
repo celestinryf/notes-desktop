@@ -9,15 +9,17 @@ const { run, runBytes, spawnGit } = require('../../src/git-run.mts');
 const { tmpDir } = require('../helpers/tmp');
 
 const dugiteGit = path.join(__dirname, '..', '..', 'node_modules', 'dugite', 'git');
+const win = process.platform === 'win32';
 
 test('gitBinary prefers the git that comes with Notes and sets up its environment', () => {
   const processEnv = { PATH: 'C:\\somewhere', HOME: 'h' };
   const git = gitBinary(processEnv);
   assert.equal(git.bundled, true);
-  assert.equal(git.file, path.join(dugiteGit, 'cmd', 'git.exe'));
+  assert.equal(git.file, win ? path.join(dugiteGit, 'cmd', 'git.exe') : path.join(dugiteGit, 'bin', 'git'));
   assert.ok(fs.statSync(git.file).isFile());
   assert.ok(fs.statSync(git.env.GIT_EXEC_PATH).isDirectory(), 'GIT_EXEC_PATH points at the bundled git-core');
-  assert.ok(git.env.PATH.startsWith(dugiteGit), 'the bundled bin folders lead PATH');
+  if (win) assert.ok(git.env.PATH.startsWith(dugiteGit), 'the bundled bin folders lead PATH');
+  else assert.equal(git.env.PATH, 'C:\\somewhere', 'outside Windows the bundled git needs nothing on PATH');
   assert.ok(git.env.PATH.endsWith('C:\\somewhere'), 'the caller PATH stays after them');
   assert.equal(git.env.HOME, 'h');
   assert.deepEqual(processEnv, { PATH: 'C:\\somewhere', HOME: 'h' }, 'the given environment is not changed');

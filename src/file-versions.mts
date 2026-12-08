@@ -10,6 +10,19 @@ const SAME_WRITE_MS = 1000;
 
 type BackUpOptions = { coalesce?: boolean; now?: number };
 
+const copyParts = (name: string) => {
+  const m = /^(.*?Z)(?:-(\d+))?(?=\.|$)/.exec(name);
+  return m ? { stamp: m[1], n: Number(m[2] || 1) } : null;
+};
+const copyAge = (name: string) => {
+  const parts = copyParts(name);
+  return parts ? parts.stamp + '-' + String(parts.n).padStart(9, '0') : name;
+};
+const oldestFirst = (a: string, b: string) => {
+  const x = copyAge(a), y = copyAge(b);
+  return x < y ? -1 : x > y ? 1 : 0;
+};
+
 export function createFileVersions(root: string, keep = KEEP_FILE_VERSIONS) {
   const sessionOriginals = new Map<string, string>();
   const ownWrites = new Map<string, number>();
@@ -24,8 +37,9 @@ export function createFileVersions(root: string, keep = KEEP_FILE_VERSIONS) {
     const burst = opts && opts.coalesce ? burstCopy(file, key, now) : null;
     if (burst) return { first: false, name: burst, kept: false };
     const stamp = H.fileStamp();
-    let name = stamp + path.extname(file);
-    for (let n = 2; fs.existsSync(path.join(dir, name)); n++) name = stamp + '-' + n + path.extname(file);
+    const used = fs.readdirSync(dir).flatMap((old) => { const parts = copyParts(old); return parts && parts.stamp === stamp ? [parts.n] : []; });
+    const n = Math.max(0, ...used) + 1;
+    const name = stamp + (n > 1 ? '-' + n : '') + path.extname(file);
     const copy = path.join(dir, name);
     const written = fs.statSync(file).mtime;
     fs.copyFileSync(file, copy, fs.constants.COPYFILE_EXCL);
@@ -34,7 +48,7 @@ export function createFileVersions(root: string, keep = KEEP_FILE_VERSIONS) {
     const first = !sessionOriginals.has(key);
     if (first) sessionOriginals.set(key, name);
     const kept = sessionOriginals.get(key);
-    const all = fs.readdirSync(dir).sort();
+    const all = fs.readdirSync(dir).sort(oldestFirst);
     for (const old of all.slice(0, Math.max(0, all.length - keep))) if (old !== kept) fs.rmSync(path.join(dir, old), { force: true });
     return { first, name, kept: true };
   }
@@ -43,7 +57,7 @@ export function createFileVersions(root: string, keep = KEEP_FILE_VERSIONS) {
     const own = ownWrites.get(key), copied = lastCopyAt.get(key);
     if (own === undefined || copied === undefined || !sessionOriginals.has(key)) return null;
     if (Math.abs(fs.statSync(file).mtimeMs - own) > SAME_WRITE_MS || now - copied >= COALESCE_FILE_COPIES_MS) return null;
-    const names = list(file).map((v) => v.name).sort();
+    const names = list(file).map((v) => v.name).sort(oldestFirst);
     return names.length ? names[names.length - 1] : null;
   }
 
@@ -61,7 +75,7 @@ export function createFileVersions(root: string, keep = KEEP_FILE_VERSIONS) {
       try { stat = fs.statSync(path.join(dir, name)); } catch (_) { continue; }
       if (stat.isFile()) versions.push({ name, at: stat.mtimeMs, bytes: stat.size });
     }
-    return versions.sort((a, b) => b.at - a.at || b.name.localeCompare(a.name));
+    return versions.sort((a, b) => b.at - a.at || oldestFirst(b.name, a.name));
   }
 
   function pathOf(file: string, name: unknown) {

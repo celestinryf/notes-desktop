@@ -23,11 +23,15 @@ function shimTarget(shimPath: string) {
   return null;
 }
 
+function isShellShim(p: string) {
+  try { return /^#!\/bin\/sh\r?\n[\s\S]*\$basedir/.test(fs.readFileSync(p, 'utf8')); } catch (_) { return false; }
+}
+
 function specFor(p: string | null) {
   if (!p || !exists(p)) return null;
   if (/\.(js|cjs|mjs)$/i.test(p)) return { file: p, isScript: true };
   if (/\.exe$/i.test(p) || process.platform !== 'win32' && !/\.(cmd|bat)$/i.test(p)) {
-    if (process.platform !== 'win32') { const t = shimTarget(p); if (t) return specFor(t); }
+    if (process.platform !== 'win32' && isShellShim(p)) return specFor(shimTarget(p));
     return { file: p, isScript: false };
   }
   if (/\.(cmd|bat)$/i.test(p)) return specFor(shimTarget(p));

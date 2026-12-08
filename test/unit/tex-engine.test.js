@@ -10,6 +10,7 @@ const { TexService, NO_TEX } = require('../../src/tex-service.mts');
 
 const FAKE = path.join(__dirname, '..', 'fixtures', 'fake-tex');
 const copyFake = (into) => { fs.mkdirSync(into, { recursive: true }); for (const f of fs.readdirSync(FAKE)) fs.copyFileSync(path.join(FAKE, f), path.join(into, f)); return into; };
+const tool = (name) => (process.platform === 'win32' ? name + '.cmd' : name);
 const env = (extra) => Object.assign({ PATH: process.env.PATH, SystemDrive: 'Z:' }, extra);
 
 test('the candidates are PATH, MiKTeX for this user, MiKTeX for all users, then TeX Live newest first, each once and only if it exists', () => {
@@ -50,7 +51,7 @@ test('a TeX found with kpsewhich working gives the engines and the distribution'
 
 test('an engine without a working kpsewhich is a broken install, said plainly', async () => {
   const dir = copyFake(path.join(tmpDir('notes-tex-broken-'), 'bin'));
-  fs.unlinkSync(path.join(dir, 'kpsewhich.cmd'));
+  fs.unlinkSync(path.join(dir, tool('kpsewhich')));
   const missing = await detectTex(env({ NOTES_APP_TEX_DIR: dir }));
   assert.equal(missing.install, null);
   assert.match(missing.problem, /no kpsewhich beside it/);
@@ -105,7 +106,7 @@ function service(extra) {
 }
 
 const OPTIONS = { engine: 'pdflatex', haltOnError: false, compileOnSave: false };
-const withLatexmk = (dir) => fs.writeFileSync(path.join(dir, 'latexmk.cmd'), '@node "%~dp0\\fake-tex.js" %*\r\n');
+const withLatexmk = (dir) => fs.copyFileSync(path.join(dir, tool('pdflatex')), path.join(dir, tool('latexmk')));
 function slowEngine(ms) {
   const log = path.join(tmpDir('notes-tex-started-'), 'started');
   process.env.FAKE_TEX_DELAY_MS = String(ms);
@@ -242,7 +243,7 @@ test('a bibliography and an index are both built after the first run, then one m
 });
 
 test('without makeindex an index document still compiles, with no index step', async () => {
-  const svc = service((dir) => fs.unlinkSync(path.join(dir, 'makeindex.cmd')));
+  const svc = service((dir) => fs.unlinkSync(path.join(dir, tool('makeindex'))));
   const out = await svc.compile('n1', texFile('\\makeindex\nNo tool\n'), OPTIONS);
   assert.equal(out.ok, true, out.message);
   assert.deepEqual(out.steps, ['pdflatex']);
