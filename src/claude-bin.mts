@@ -8,11 +8,13 @@ function exists(p: string) {
   try { return fs.statSync(p).isFile(); } catch (_) { return false; }
 }
 
+const SHIM_TARGET = /"?((?:%~?dp0%?|\$basedir)[^"\r\n]*?\.(?:exe|js|cjs|mjs))(?=["\s)]|$)/i;
+
 function shimTarget(shimPath: string) {
   let text;
   try { text = fs.readFileSync(shimPath, 'utf8'); } catch (_) { return null; }
   const dir = path.dirname(shimPath);
-  const re = /"?((?:%~?dp0%?|\$basedir)[^"\r\n]*?\.(?:exe|js|cjs|mjs))(?=["\s)]|$)/gi;
+  const re = new RegExp(SHIM_TARGET, 'gi');
   let m;
   while ((m = re.exec(text))) {
     const rel = m[1].replace(/^%~?dp0%?[\\/]?/i, '').replace(/^\$basedir[\\/]?/i, '');
@@ -24,7 +26,9 @@ function shimTarget(shimPath: string) {
 }
 
 function isShellShim(p: string) {
-  try { return /^#!\/bin\/sh\r?\n[\s\S]*\$basedir/.test(fs.readFileSync(p, 'utf8')); } catch (_) { return false; }
+  let text;
+  try { text = fs.readFileSync(p, 'utf8'); } catch (_) { return false; }
+  return /^#!\/bin\/sh\r?\n/.test(text) && SHIM_TARGET.test(text);
 }
 
 function specFor(p: string | null) {
