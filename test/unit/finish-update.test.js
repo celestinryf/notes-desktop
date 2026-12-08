@@ -360,7 +360,7 @@ test('the helper run as a script waits for the pid, updates, writes the result, 
   assert.equal(resultOf(r).to, target);
   assert.equal(sh(['rev-parse', 'HEAD'], r.checkout), target);
   assert.ok(await waitForFile(marker));
-  assert.equal(fs.readFileSync(marker, 'utf8'), r.checkout);
+  assert.equal(fs.realpathSync(fs.readFileSync(marker, 'utf8')), fs.realpathSync(r.checkout), 'the app starts in the checkout; macOS reports /var temp folders as /private/var');
   assert.equal(fs.existsSync(jobFile), false);
   assert.match(logOf(r), /waiting for pid \d+[\s\S]*checkout at [0-9a-f]{7}[\s\S]*started /);
 });
