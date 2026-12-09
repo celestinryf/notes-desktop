@@ -58,10 +58,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: UI suite
         shell: bash
-        run: pnpm test:ui 2>&1 | tee "$RUNNER_TEMP/ui.txt"
+        run: NODE_OPTIONS="--test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=$RUNNER_TEMP/ui.tap" pnpm test:ui 2>&1 | tee "$RUNNER_TEMP/ui.txt"
         timeout-minutes: 30
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: ui-${{ matrix.os }}
-          path: ${{ runner.temp }}/ui.txt
+          path: |
+            ${{ runner.temp }}/ui.txt
+            ${{ runner.temp }}/ui.tap
