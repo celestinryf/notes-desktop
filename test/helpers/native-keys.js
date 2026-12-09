@@ -95,8 +95,6 @@ async function observe(app, page) {
   return Object.assign(win, dom);
 }
 
-module.exports = { MAC, pressNative, launchNotes, focusMainWindow, markPage, observe, sleep, sendKeysText, appleScriptLines };
-
 async function newNoteWithText(page, text) {
   await page.keyboard.press('ControlOrMeta+n');
   await page.waitForSelector('#titleInput');
@@ -120,6 +118,13 @@ async function typeInSearchBox(ctx, text, clipboardText) {
   await ctx.page.fill('#searchInput', text);
   await ctx.page.focus('#searchInput');
   await ctx.app.evaluate(({ clipboard }, t) => clipboard.writeText(t), clipboardText);
+}
+
+async function pasteIntoSearchBox(ctx, text) {
+  await typeInSearchBox(ctx, '', text);
+  await focusMainWindow(ctx.app);
+  pressNative(ctx.pid, 'v');
+  await ctx.page.waitForFunction((t) => document.getElementById('searchInput').value === t, text, { timeout: 5000 });
 }
 
 async function clearSearchBox(ctx) {
@@ -197,8 +202,8 @@ const CASES = [
   },
   {
     name: 'undo still works in a text box',
-    setup: (ctx) => typeInSearchBox(ctx, '', 'undo me'),
-    keys: ['v', 'z'],
+    setup: (ctx) => pasteIntoSearchBox(ctx, 'undo me'),
+    key: 'z',
     check: (obs) => stays(obs).concat(obs.searchText === '' ? [] : ['the box holds ' + JSON.stringify(obs.searchText)]),
     cleanup: clearSearchBox,
   },
@@ -218,5 +223,4 @@ async function runCase(ctx, c) {
   return { failures, before, after };
 }
 
-module.exports.CASES = CASES;
-module.exports.runCase = runCase;
+module.exports = { launchNotes, CASES, runCase };
