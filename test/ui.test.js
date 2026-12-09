@@ -13,6 +13,10 @@ const { tmpDir } = require('./helpers/tmp');
 const { readLibrary } = require('../src/store.mts');
 const { deriveTitle } = require('../src/shared/helpers.mts');
 const dataDir = tmpDir('notes-ui-');
+const agentHome = tmpDir('notes-ui-home-');
+fs.mkdirSync(path.join(agentHome, '.claude'));
+const GLOBAL_AGENT_TEXT = '# Global instructions\n\nUse the tests.\n';
+fs.writeFileSync(path.join(agentHome, '.claude', 'CLAUDE.md'), GLOBAL_AGENT_TEXT);
 const notesFile = path.join(dataDir, 'notes.json');
 const journalFile = path.join(dataDir, 'notes.journal');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -29,7 +33,7 @@ const isLinkedFile = (n) => !!n.filePath && !n.vaultId;
 const homeNoteFile = (title) => findNote(title).filePath;
 const findNote = (title) => readNotes().notes.find((n) => n.title === title);
 const HIDDEN_TEXT = { encoding: 'utf8', windowsHide: true };
-const readHtmlClipboard = () => app.evaluate(({ clipboard }) => clipboard.readHTML());
+const readHtmlClipboard = () => app.evaluate(async ({ clipboard }) => { const item = (await clipboard.read()).find((i) => i.types.includes('text/html')); return item ? (await item.getType('text/html')).text() : ''; });
 const MAC = process.platform === 'darwin';
 const DOC_START = MAC ? 'Meta+ArrowUp' : 'Control+Home';
 const DOC_END = MAC ? 'Meta+ArrowDown' : 'Control+End';
@@ -78,6 +82,7 @@ test.before(async () => {
     env: Object.assign({}, process.env, {
       NOTES_APP_DATA_DIR: dataDir, NOTES_APP_NO_LOGIN_ITEM: '1', NOTES_APP_GIT_DEBOUNCE_MS: '300', NOTES_APP_INACTIVE: '1', NOTES_APP_GHOST: '1', NOTES_APP_DRY_DICTATE: '1', NOTES_APP_DRY_PRINT: '1', NOTES_APP_DRY_NOTIFY: '1', NOTES_APP_DRY_SPEECH: '1', NOTES_APP_REMINDER_TICK_MS: '300',
       NOTES_APP_CLAUDE_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-claude.js'),
+      NOTES_APP_AGENT_HOME: agentHome,
       ANTHROPIC_API_KEY: 'sk-ant-test-must-not-reach-the-agent',
       NOTES_APP_DRY_TERMINAL: '1',
       NOTES_APP_DRY_GITHUB: 'code',
@@ -91,7 +96,7 @@ test.before(async () => {
   page.on('pageerror', (e) => rendererErrors.push(duringTest('pageerror: ' + e.message)));
   await page.waitForSelector('#app');
   const size = await app.evaluate(({ BrowserWindow, screen }) => { const w = BrowserWindow.getAllWindows()[0]; w.setSize(1100, 720); return { window: w.getBounds(), workArea: screen.getPrimaryDisplay().workArea }; });
-  assert.deepEqual([size.window.width, size.window.height], [1100, 720], 'every test sees the default window, whatever the screen: ' + JSON.stringify(size));
+  assert.deepEqual([size.window.width, size.window.height], [1100, Math.min(720, size.workArea.height)], 'every test sees the default window, only as short as macOS keeps it on a small screen: ' + JSON.stringify(size));
   await page.evaluate(() => { window.confirm = () => true; });
   await app.evaluate(({ shell }) => {
     global.__shell = { opened: [], shown: [], external: [] };
@@ -1078,7 +1083,7 @@ test('file-backed notes: open a Markdown file, edit it on disk both ways, view a
 
   await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
-  const globalClaudeMd = path.join(os.homedir(), '.claude', 'CLAUDE.md').toLowerCase();
+  const globalClaudeMd = path.join(agentHome, '.claude', 'CLAUDE.md').toLowerCase();
   const isGlobalClaudeMd = (filePath) => !!filePath && filePath.toLowerCase() === globalClaudeMd;
   await page.click('#agentFilesBtn');
   await waitFor('agent files folder exists', () => readNotes().folders.some((f) => f.name === 'Agent files'));
@@ -1089,7 +1094,7 @@ test('file-backed notes: open a Markdown file, edit it on disk both ways, view a
   const globalNote = readNotes().notes.find((n) => isGlobalClaudeMd(n.filePath));
   assert.equal(globalNote.folderId, agentFolder.id);
   assert.match(globalNote.title, /global/);
-  assert.ok(globalNote.body.includes('# Global instructions'), 'contents read from the real file');
+  assert.ok(globalNote.body.includes('# Global instructions'), 'contents read from the file');
 
   await page.click('.nav-item[data-view="all"]');
   for (const t of ['External note.md', 'paper.pdf', 'soft.md', 'tool.py']) {
@@ -1111,7 +1116,7 @@ test('file-backed notes: open a Markdown file, edit it on disk both ways, view a
     await window.notesApi.folders.delete(folderId);
   }, { ids: agentNoteIds, folderId: agentFolder.id });
   await waitFor('agent links removed', () => !readNotes().notes.some(isLinkedFile) && !readNotes().folders.some((f) => f.name === 'Agent files'));
-  assert.ok(fs.readFileSync(path.join(os.homedir(), '.claude', 'CLAUDE.md'), 'utf8').includes('# Global instructions'), 'the real file was never modified');
+  assert.equal(fs.readFileSync(path.join(agentHome, '.claude', 'CLAUDE.md'), 'utf8'), GLOBAL_AGENT_TEXT, 'destroying the linked note leaves the file alone');
   await page.click('.nav-item[data-view="all"]');
   await waitForDom(() => document.querySelectorAll('.note-row').length >= 2);
   await clickRow("Gamma (copy)");
