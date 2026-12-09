@@ -1163,10 +1163,11 @@ function main() {
     return saved;
   });
 
-  handle('agentFiles:discover', () => discoverAgentFiles());
+  const agentFiles = () => discoverAgentFiles({ home: process.env.NOTES_APP_AGENT_HOME || os.homedir() });
+  handle('agentFiles:discover', () => agentFiles());
   handle('agentFiles:link', async () => {
     const folder = store.ensureFolder('Agent files', null);
-    const found = discoverAgentFiles();
+    const found = agentFiles();
     const res = await linkPaths(found.map((f) => f.filePath), { folderId: folder.id });
     for (const f of found) {
       const n = store.findByPath(f.filePath);

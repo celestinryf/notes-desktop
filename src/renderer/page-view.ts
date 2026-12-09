@@ -50,16 +50,22 @@ export function createPageView({ api, editSource }: PageViewDeps) {
     el.pageNotice.classList.remove('hidden');
   }
 
-  function blank() {
+  function showView() {
     noticeAction = null;
     el.pageNotice.classList.add('hidden');
     el.pageView.classList.remove('hidden');
+  }
+
+  function blank() {
+    showView();
     unload();
   }
 
   function showFrame(url: string) {
-    blank();
-    el.pageView.src = url;
+    showView();
+    const frame = el.pageView.contentWindow;
+    if (frame && el.pageView.getAttribute('src') === url) frame.location.replace(url);
+    else el.pageView.src = url;
   }
 
   async function show(note: PageNote, body: string, opts?: { reload?: boolean }) {

@@ -40,3 +40,30 @@ jobs:
       - name: Tracked bundles match the source
         shell: bash
         run: git diff --exit-code --stat -- src/renderer/vendor
+
+  ui:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: UI suite
+        shell: bash
+        run: NODE_OPTIONS="--test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=$RUNNER_TEMP/ui.tap" pnpm test:ui 2>&1 | tee "$RUNNER_TEMP/ui.txt"
+        timeout-minutes: 30
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: ui-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/ui.txt
+            ${{ runner.temp }}/ui.tap

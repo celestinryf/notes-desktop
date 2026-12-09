@@ -2,7 +2,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { _electron: electron } = require('playwright-core');
@@ -10,9 +9,14 @@ const { _electron: electron } = require('playwright-core');
 const ROOT = path.resolve(__dirname, '..');
 const ELECTRON_PATH = require('electron');
 const { tmpDir } = require('./helpers/tmp');
+const { quitApp } = require('./helpers/quit-app');
 const { readLibrary } = require('../src/store.mts');
 const { deriveTitle } = require('../src/shared/helpers.mts');
 const dataDir = tmpDir('notes-ui-');
+const agentHome = tmpDir('notes-ui-home-');
+fs.mkdirSync(path.join(agentHome, '.claude'));
+const GLOBAL_AGENT_TEXT = '# Global instructions\n\nUse the tests.\n';
+fs.writeFileSync(path.join(agentHome, '.claude', 'CLAUDE.md'), GLOBAL_AGENT_TEXT);
 const notesFile = path.join(dataDir, 'notes.json');
 const journalFile = path.join(dataDir, 'notes.journal');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -29,17 +33,20 @@ const isLinkedFile = (n) => !!n.filePath && !n.vaultId;
 const homeNoteFile = (title) => findNote(title).filePath;
 const findNote = (title) => readNotes().notes.find((n) => n.title === title);
 const HIDDEN_TEXT = { encoding: 'utf8', windowsHide: true };
-const readHtmlClipboard = () => require('child_process').spawnSync('powershell', ['-NoProfile', '-Command', 'Get-Clipboard -TextFormatType Html'], HIDDEN_TEXT).stdout || '';
+const readHtmlClipboard = () => app.evaluate(async ({ clipboard }) => { const item = (await clipboard.read()).find((i) => i.types.includes('text/html')); return item ? (await item.getType('text/html')).text() : ''; });
+const MAC = process.platform === 'darwin';
+const DOC_START = MAC ? 'Meta+ArrowUp' : 'Control+Home';
+const DOC_END = MAC ? 'Meta+ArrowDown' : 'Control+End';
 const historyAt = (rev, file) => { try { return require('child_process').execFileSync('git', ['-C', path.join(dataDir, 'history'), 'show', rev + ':' + file], HIDDEN_TEXT); } catch (_) { return ''; } };
 
-async function waitFor(label, fn, timeout = 6000) {
+async function waitFor(label, fn, timeout = 6000, seen) {
   const start = Date.now();
   while (Date.now() - start < timeout) {
     const v = await fn();
     if (v) return v;
     await sleep(100);
   }
-  throw new Error('Timed out: ' + label);
+  throw new Error('Timed out: ' + label + (seen ? ', saw ' + JSON.stringify(await seen()) : ''));
 }
 
 let app, page, ALL_HINTS, HINT;
@@ -75,6 +82,7 @@ test.before(async () => {
     env: Object.assign({}, process.env, {
       NOTES_APP_DATA_DIR: dataDir, NOTES_APP_NO_LOGIN_ITEM: '1', NOTES_APP_GIT_DEBOUNCE_MS: '300', NOTES_APP_INACTIVE: '1', NOTES_APP_GHOST: '1', NOTES_APP_DRY_DICTATE: '1', NOTES_APP_DRY_PRINT: '1', NOTES_APP_DRY_NOTIFY: '1', NOTES_APP_DRY_SPEECH: '1', NOTES_APP_REMINDER_TICK_MS: '300',
       NOTES_APP_CLAUDE_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-claude.js'),
+      NOTES_APP_AGENT_HOME: agentHome,
       ANTHROPIC_API_KEY: 'sk-ant-test-must-not-reach-the-agent',
       NOTES_APP_DRY_TERMINAL: '1',
       NOTES_APP_DRY_GITHUB: 'code',
@@ -87,6 +95,8 @@ test.before(async () => {
   page.on('console', (m) => { if (m.type() === 'error') rendererErrors.push(duringTest(m.text())); });
   page.on('pageerror', (e) => rendererErrors.push(duringTest('pageerror: ' + e.message)));
   await page.waitForSelector('#app');
+  const size = await app.evaluate(({ BrowserWindow, screen }) => { const w = BrowserWindow.getAllWindows()[0]; w.setSize(1100, 720); return { window: w.getBounds(), workArea: screen.getPrimaryDisplay().workArea }; });
+  assert.deepEqual([size.window.width, size.window.height], [1100, Math.min(720, size.workArea.height)], 'every test sees the default window, only as short as macOS keeps it on a small screen: ' + JSON.stringify(size));
   await page.evaluate(() => { window.confirm = () => true; });
   await app.evaluate(({ shell }) => {
     global.__shell = { opened: [], shown: [], external: [] };
@@ -120,12 +130,9 @@ async function useSourceMode(on) {
 }
 
 test.after(async () => {
-  if (app) {
-    await app.evaluate(({ app: a }) => setTimeout(() => a.exit(0), 50)).catch(() => {});
-    await Promise.race([app.waitForEvent('close'), sleep(5000)]).catch(() => {});
-    await app.close().catch(() => {});
-  }
+  const stuck = app ? await quitApp(app) : false;
   try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch (_) {  }
+  assert.equal(stuck, false, 'Notes quits by itself; it had to be killed');
 });
 
 const guestFrame = () => page.frames().find((f) => /pane=right/.test(f.url()));
@@ -140,7 +147,7 @@ async function removeFromNotes(files) {
     if (!id) continue;
     await revealRow({ id });
     await clickRowById(id);
-    await page.keyboard.press('Control+Shift+Delete');
+    await page.keyboard.press('ControlOrMeta+Shift+Delete');
     await waitFor('in the trash: ' + path.basename(file), () => { const n = readNotes().notes.find((x) => x.filePath === file); return !n || n.trashedAt; });
   }
   await page.click('.nav-item[data-view="trash"]');
@@ -179,9 +186,9 @@ test('rendered editor: ## becomes a heading, lists and checklists render, Markdo
   step('heading rendered');
   await page.keyboard.press('Enter');
   await page.keyboard.type('Plain paragraph with ');
-  await page.keyboard.press('Control+b');
+  await page.keyboard.press('ControlOrMeta+b');
   await page.keyboard.type('bold');
-  await page.keyboard.press('Control+b');
+  await page.keyboard.press('ControlOrMeta+b');
   await page.keyboard.press('Enter');
   await page.keyboard.type('- [ ] a task');
   await page.waitForSelector('#richEditor li[data-type="taskItem"]', T);
@@ -198,7 +205,7 @@ test('rendered editor: ## becomes a heading, lists and checklists render, Markdo
   await page.click('#richEditor h2', T);
   await page.keyboard.press('End');
   await page.keyboard.press('Shift+Home');
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.waitForSelector('#linkDialog[open]', T);
   step('link dialog open');
   await sleep(300);
@@ -223,21 +230,21 @@ test('rendered editor: ## becomes a heading, lists and checklists render, Markdo
 
   step('link applied');
 
-  await page.keyboard.press('Control+e');
+  await page.keyboard.press('ControlOrMeta+e');
   await waitForDom(() => !document.getElementById('bodyInput').classList.contains('hidden'));
   assert.equal(readNotes().settings.editorMode, 'source', 'mode persists');
   assert.match(await page.inputValue('#bodyInput'), /^## \[Big heading\]/);
   assert.match(await page.textContent('#codeHost .cm-content'), /\[Big heading\]\(https:\/\/example\.com\)/, 'the code editor shows the rich-mode edit');
   step('source view');
   await fillBody('# From source\n\n- [ ] one', T);
-  await page.keyboard.press('Control+e');
+  await page.keyboard.press('ControlOrMeta+e');
   await page.waitForSelector('#richEditor h1:has-text("From source")', T);
   assert.equal(await page.$$eval('#richEditor li[data-type="taskItem"]', (l) => l.length), 1);
   await waitFor('source edit saved', () => findNote('Rendered').body.startsWith('# From source'));
   step('round trip');
 
   await useSourceMode(true);
-  await page.keyboard.press('Control+Shift+Delete');
+  await page.keyboard.press('ControlOrMeta+Shift+Delete');
   await waitFor('rendered note trashed', () => findNote('Rendered').trashedAt);
   await page.click('.nav-item[data-view="trash"]', T);
   await page.click('.note-row:has-text("Rendered")', T);
@@ -325,16 +332,16 @@ test('Ctrl+B / Ctrl+I / Ctrl+K wrap the selection and toggle off again', async (
   await clickRow("Gamma (copy)");
   await waitForDom(() => document.getElementById('titleInput').value === 'Gamma (copy)');
   await focusBody();
-  await page.keyboard.press('Control+Home');
+  await page.keyboard.press(DOC_START);
   for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+ArrowRight');
-  await page.keyboard.press('Control+b');
+  await page.keyboard.press('ControlOrMeta+b');
   assert.equal(await page.inputValue('#bodyInput'), '**pure** text');
-  await page.keyboard.press('Control+b');
+  await page.keyboard.press('ControlOrMeta+b');
   assert.equal(await page.inputValue('#bodyInput'), 'pure text');
-  await page.keyboard.press('Control+i');
+  await page.keyboard.press('ControlOrMeta+i');
   assert.equal(await page.inputValue('#bodyInput'), '_pure_ text');
-  await page.keyboard.press('Control+i');
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+i');
+  await page.keyboard.press('ControlOrMeta+k');
   assert.equal(await page.inputValue('#bodyInput'), '[pure](url) text');
   await waitFor('wrap saved', () => findNote('Gamma (copy)').body === '[pure](url) text');
 });
@@ -368,24 +375,24 @@ test('the Markdown source view is the code editor: line numbers, Ln/Col, highlig
   assert.equal(await page.$eval('#codeHost .cm-content', (c) => c.getAttribute('spellcheck')), 'true', 'Markdown keeps spellcheck');
   assert.equal(await page.$$eval('#codeHost .cm-line', (ls) => ls.filter((l) => l.querySelector('span')).length >= 2), true, 'headings and marks are highlighted spans');
   await clickBody();
-  await page.keyboard.press('Control+Home');
+  await page.keyboard.press(DOC_START);
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('End');
   await waitForDom(() => document.getElementById('statusCode').textContent === 'Ln 3, Col 43');
   assert.match(await page.textContent('#statusWords'), /^5 words$/, 'a Markdown note still counts words');
-  await page.keyboard.press('Control+e');
+  await page.keyboard.press('ControlOrMeta+e');
   await waitForDom(() => document.getElementById('bodyInput').classList.contains('hidden'));
   assert.equal(await page.isVisible('#codeHost .cm-editor'), false, 'the code editor hides with the source view');
   assert.equal(await page.$eval('#statusCode', (s) => s.classList.contains('hidden')), true);
-  await page.keyboard.press('Control+e');
+  await page.keyboard.press('ControlOrMeta+e');
   await waitForDom(() => !document.getElementById('bodyInput').classList.contains('hidden'));
 });
 
 test('switching source to rendered shows the same Markdown and checkbox clicks write back', async () => {
   await fillBody('# Head\n\n- [ ] alpha\n- [x] beta\n\n[site](https://example.com)');
   await waitFor('source saved', () => findNote('Gamma (copy)').body.startsWith('# Head'));
-  await page.keyboard.press('Control+e');
+  await page.keyboard.press('ControlOrMeta+e');
   await page.waitForSelector('#richEditor:not(.hidden) h1');
   assert.equal(await page.textContent('#richEditor h1'), 'Head');
   assert.equal(await page.$$eval('#richEditor li[data-type="taskItem"]', (b) => b.length), 2);
@@ -393,7 +400,7 @@ test('switching source to rendered shows the same Markdown and checkbox clicks w
   await page.click('#richEditor li[data-type="taskItem"] >> nth=0 >> input[type="checkbox"]');
   await waitFor('checkbox toggled in source', () => findNote('Gamma (copy)').body.includes('- [x] alpha'));
   assert.equal(await page.$eval('#richEditor li[data-type="taskItem"] >> nth=0', (li) => li.dataset.checked), 'true');
-  await page.keyboard.press('Control+e');
+  await page.keyboard.press('ControlOrMeta+e');
   await waitForDom(() => !document.getElementById('bodyInput').classList.contains('hidden'));
 });
 
@@ -406,7 +413,7 @@ test('tables and images render; Markdown the rendered view would alter opens as 
   const table = '| Name | Qty |\n| --- | --- |\n| Apple | 3 |\n\n![Diagram](' + png + ')\n\nDone.';
   await fillBody(table);
   await waitFor('table note saved', () => findNote('Rich constructs') && findNote('Rich constructs').body === table);
-  await page.keyboard.press('Control+e');
+  await page.keyboard.press('ControlOrMeta+e');
   await page.waitForSelector('#richEditor:not(.hidden) table', { timeout: 8000 });
   assert.equal(await page.$$eval('#richEditor td', (c) => c.length), 2);
   assert.equal(await page.$eval('#richEditor img[src]', (i) => i.getAttribute('src')), png);
@@ -419,7 +426,7 @@ test('tables and images render; Markdown the rendered view would alter opens as 
   const afterEnter = findNote('Rich constructs').body;
   assert.ok(!afterEnter.includes('[table]'), 'no placeholder: ' + afterEnter);
   assert.ok(/Apple/.test(afterEnter) && /Qty/.test(afterEnter), 'table content kept: ' + afterEnter);
-  await page.keyboard.press('Control+Backspace');
+  await page.keyboard.press('ControlOrMeta+Backspace');
   await sleep(500);
   assert.equal(findNote('Rich constructs').trashedAt, null, 'Ctrl+Backspace did not trash');
 
@@ -430,7 +437,7 @@ test('tables and images render; Markdown the rendered view would alter opens as 
   const soft = 'line one\nline two\n\nx -> y and a > b\n\n* star bullet\n* another';
   await fillBody(soft);
   await waitFor('soft note saved', () => findNote('Soft breaks') && findNote('Soft breaks').body === soft);
-  await page.keyboard.press('Control+e');
+  await page.keyboard.press('ControlOrMeta+e');
   await page.waitForSelector('#richEditor:not(.hidden) p', { timeout: 8000 });
   const stampSoft = findNote('Soft breaks').updatedAt;
   const stampTable = findNote('Rich constructs').updatedAt;
@@ -451,7 +458,7 @@ test('tables and images render; Markdown the rendered view would alter opens as 
   const edited = findNote('Soft breaks').body;
   assert.ok(edited.includes('x -> y and a > b'), 'angle brackets kept literal: ' + JSON.stringify(edited));
   assert.ok(!edited.includes('&gt;'), 'no entity escaping: ' + JSON.stringify(edited));
-  await page.keyboard.press('Control+Shift+Delete');
+  await page.keyboard.press('ControlOrMeta+Shift+Delete');
   await waitFor('soft note trashed', () => findNote('Soft breaks').trashedAt);
 
   await page.click('#newNoteBtn');
@@ -463,7 +470,7 @@ test('tables and images render; Markdown the rendered view would alter opens as 
   await waitFor('lossy note saved', () => findNote('Lossy') && findNote('Lossy').body === lossy);
   await clickRow("Rich constructs");
   await waitForDom(() => document.getElementById('titleInput').value === 'Rich constructs');
-  await page.keyboard.press('Control+e');
+  await page.keyboard.press('ControlOrMeta+e');
   await page.waitForSelector('#richEditor:not(.hidden) table', { timeout: 8000 });
   await clickRow("Lossy");
   await waitForDom(() => document.getElementById('titleInput').value === 'Lossy');
@@ -479,7 +486,7 @@ test('tables and images render; Markdown the rendered view would alter opens as 
   for (const title of ['Lossy', 'Rich constructs']) {
     await clickRow(title);
     await waitForDom((t) => document.getElementById('titleInput').value === t, title);
-    await page.keyboard.press('Control+Shift+Delete');
+    await page.keyboard.press('ControlOrMeta+Shift+Delete');
     await waitFor(title + ' trashed', () => findNote(title).trashedAt);
   }
   await page.click('.nav-item[data-view="trash"]');
@@ -510,7 +517,7 @@ test('a picture whose path has spaces shows in the rendered view, and an edit ke
   fs.writeFileSync(path.join(dir, 'my shots', 'one.png'), png);
   fs.writeFileSync(path.join(dir, 'my shots', 'two (b).png'), png);
   try {
-    await page.keyboard.press('Control+e');
+    await page.keyboard.press('ControlOrMeta+e');
     await page.waitForSelector('#richEditor:not(.hidden) img[data-src]', { timeout: 8000 });
     const imgs = await page.$$eval('#richEditor img[data-src]', (all) => all.map((i) => ({ written: i.getAttribute('data-src'), src: i.getAttribute('src'), alt: i.getAttribute('alt') })));
     assert.deepEqual(imgs.map((i) => [i.written, i.alt]), [['my shots/one.png', 'Feed cards'], ['my shots/two (b).png', 'Cards [2]']]);
@@ -529,7 +536,7 @@ test('a picture whose path has spaces shows in the rendered view, and an edit ke
     assert.ok(edited.includes('![Cards \\[2\\]](my shots/two \\(b\\).png)'), 'brackets and parentheses are escaped as CommonMark reads them: ' + JSON.stringify(edited));
     assert.equal((edited.match(/\\/g) || []).length, 4, 'nothing else escaped: ' + JSON.stringify(edited));
   } finally {
-    await page.keyboard.press('Control+Shift+Delete');
+    await page.keyboard.press('ControlOrMeta+Shift+Delete');
     await waitFor('spaced picture note trashed', () => findNote('Spaced pictures').trashedAt);
     fs.rmSync(path.join(dir, 'my shots'), { recursive: true, force: true });
   }
@@ -585,7 +592,7 @@ test('entity-looking text and numbered lists round-trip in the rendered view', a
   const md = 'Fish & chips, 1 < 2 && 3 > 2, <3\n\n1. one\n1. two\n1. three';
   await fillBody(md);
   await waitFor('entities note saved', () => findNote('Entities') && findNote('Entities').body === md);
-  await page.keyboard.press('Control+e');
+  await page.keyboard.press('ControlOrMeta+e');
   await page.waitForSelector('#richEditor:not(.hidden) ol', { timeout: 8000 });
   assert.equal(await page.$eval('#richEditor p', (p) => p.textContent), 'Fish & chips, 1 < 2 && 3 > 2, <3', 'text shown verbatim, note not forced to source');
   await page.click('#richEditor p');
@@ -600,7 +607,7 @@ test('entity-looking text and numbered lists round-trip in the rendered view', a
   await clickRow("Entities");
   await page.waitForSelector('#richEditor:not(.hidden) ol', { timeout: 8000 });
   assert.ok((await page.$eval('#richEditor p', (p) => p.textContent)).endsWith('typed &amp; literally'));
-  await page.keyboard.press('Control+Shift+Delete');
+  await page.keyboard.press('ControlOrMeta+Shift+Delete');
   await waitFor('entities note trashed', () => findNote('Entities').trashedAt);
   await page.click('.nav-item[data-view="trash"]');
   await page.waitForSelector('#emptyTrashBtn:not(.hidden)', { timeout: 8000 });
@@ -628,10 +635,10 @@ test('formulas: $ and $$ render with KaTeX, a click or Enter edits them in a pop
   assert.match(await page.$eval('#richEditor p:nth-of-type(1)', (p) => p.textContent), /costs \$5 and \$10 stay text/, 'prices stay text');
   assert.equal(await page.$eval('#richEditor .math-inline .katex-error', (k) => getComputedStyle(k).color), await page.evaluate(() => { const s = document.createElement('span'); s.style.color = 'var(--danger)'; document.body.append(s); const c = getComputedStyle(s).color; s.remove(); return c; }), 'the error colour is --danger');
 
-  await page.keyboard.press('Control+Shift+s');
+  await page.keyboard.press('ControlOrMeta+Shift+s');
   await page.waitForSelector('#shareMenu:not(.hidden)');
   await page.click('#shareMenu [data-action="copy-html"]');
-  const copied = await waitFor('formulas copied as rich text', () => { const html = readHtmlClipboard(); return html.includes('mc^2') ? html : null; }, 10000);
+  const copied = await waitFor('formulas copied as rich text', async () => { const html = await readHtmlClipboard(); return html.includes('mc^2') ? html : null; }, 10000);
   assert.ok(copied.includes('$E = mc^2$') && copied.includes('$$\\int_0^1 x\\,dx$$'), 'formulas paste as their TeX: ' + copied.slice(0, 300));
   assert.doesNotMatch(copied, /katex/, 'no KaTeX markup on the clipboard');
 
@@ -650,19 +657,23 @@ test('formulas: $ and $$ render with KaTeX, a click or Enter edits them in a pop
   await page.waitForSelector('#mathEditor.hidden', { state: 'attached' });
   await waitFor('the edited formula saved', () => findNote('Formulas').body.includes('Energy is $E = mc^3$ and costs'));
   assert.equal(findNote('Formulas').body, md.replace('mc^2', 'mc^3'), 'nothing else changed');
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await waitFor('one undo puts the formula back', () => findNote('Formulas').body === md);
 
   await page.click('#richEditor h1');
+  await waitFor('the caret in the heading', () => page.evaluate(() => !!getSelection().anchorNode?.parentElement?.closest('#richEditor h1')), 6000, () => page.evaluate(() => ({ at: getSelection().anchorNode?.parentElement?.outerHTML.slice(0, 80), focus: document.activeElement?.id, mathOpen: !document.getElementById('mathEditor').classList.contains('hidden') })));
+  await sleep(100);
+  await waitFor('the caret still in the heading', () => page.evaluate(() => !!getSelection().anchorNode?.parentElement?.closest('#richEditor h1')), 6000, () => page.evaluate(() => ({ at: getSelection().anchorNode?.parentElement?.outerHTML.slice(0, 80), focus: document.activeElement?.className })));
   await page.keyboard.press('End');
   await page.keyboard.press('Enter');
   await page.keyboard.type('Area ');
-  await page.keyboard.press('Control+Shift+E');
+  await waitFor('a new paragraph under the heading', () => page.evaluate(() => (document.querySelector('#richEditor h1 + p')?.textContent || '').startsWith('Area')), 6000, () => page.evaluate(() => document.querySelector('#richEditor .rich-editor-content')?.innerHTML.slice(0, 300)));
+  await page.keyboard.press('ControlOrMeta+Shift+E');
   await page.waitForSelector('#mathEditor:not(.hidden)');
   assert.equal(await page.inputValue('#mathSource'), '');
   await page.keyboard.type('\\pi r^2');
   await page.keyboard.press('Enter');
-  await waitFor('the inserted formula saved', () => findNote('Formulas').body.startsWith('# Formulas\n\nArea $\\pi r^2$\n\nEnergy'));
+  await waitFor('the inserted formula saved', () => findNote('Formulas').body.startsWith('# Formulas\n\nArea $\\pi r^2$\n\nEnergy'), 6000, () => findNote('Formulas').body.slice(0, 80));
 
   await page.keyboard.press('Enter');
   await page.keyboard.type('/formula');
@@ -689,7 +700,7 @@ test('formulas: $ and $$ render with KaTeX, a click or Enter edits them in a pop
   await page.waitForSelector('#mathEditor.hidden', { state: 'attached' });
   await waitFor('Backspace in an empty formula removes it', () => findNote('Formulas').body.startsWith('# Formulas\n\nArea \n\n$$'));
 
-  await page.keyboard.press('Control+f');
+  await page.keyboard.press('ControlOrMeta+f');
   await page.waitForSelector('#findBar:not(.hidden)');
   await page.fill('#findInput', 'mc');
   await waitForDomWithin(8000, () => document.getElementById('findCount').textContent === 'No matches');
@@ -698,7 +709,7 @@ test('formulas: $ and $$ render with KaTeX, a click or Enter edits them in a pop
   const saved = findNote('Formulas').body;
   await useSourceMode(true);
   await waitFor('the source view shows the saved Markdown', async () => (await page.inputValue('#bodyInput')) === saved);
-  await page.keyboard.press('Control+Shift+Delete');
+  await page.keyboard.press('ControlOrMeta+Shift+Delete');
   await waitFor('formulas note trashed', () => findNote('Formulas').trashedAt);
   await page.click('.nav-item[data-view="trash"]');
   await page.waitForSelector('#emptyTrashBtn:not(.hidden)', { timeout: 8000 });
@@ -732,7 +743,7 @@ test('compile: a LaTeX file compiles with the TeX Notes finds, lists errors with
   await page.keyboard.type(' \\FAKEERROR');
   await waitFor('the result marked as stale', async () => (await statusText()) === 'Edited since compiling');
   await page.click('#codeHost .cm-line >> nth=0');
-  await page.keyboard.press('Control+Enter');
+  await page.keyboard.press('ControlOrMeta+Enter');
   await waitFor('the error counted', async () => (await statusText()) === '1 error', 15000);
   assert.match(fs.readFileSync(texPath, 'utf8'), /\\FAKEERROR/, 'the edit was saved before compiling');
   await page.click('#compileStatus');
@@ -795,7 +806,7 @@ test('preview: a compile opens the PDF beside the file, Ctrl+Alt+J shows the lin
   assert.equal(await page.evaluate(() => document.getElementById('titleInput').value), 'essay.tex', 'the source stays on the left');
 
   await page.click('#codeHost .cm-line >> nth=4');
-  await page.keyboard.press('Control+Alt+j');
+  await page.keyboard.press('ControlOrMeta+Alt+j');
   await waitFor('the line flashed in the PDF', () => guest().evaluate(() => !!document.querySelector('#pdfEditor .sync-flash')), 8000);
   await page.waitForSelector('#syncArrows:not(.hidden)');
   await waitFor('the flash gone', () => guest().evaluate(() => !document.querySelector('#pdfEditor .sync-flash')), 8000);
@@ -887,13 +898,13 @@ test('editor help: LaTeX suggests citations and labels, closes \\begin on Enter,
   await page.click('#codeHost .cm-line >> nth=8');
   await page.keyboard.press('End');
   await page.keyboard.type(' \\FAKEERROR');
-  await page.keyboard.press('Control+Enter');
+  await page.keyboard.press('ControlOrMeta+Enter');
   await waitFor('the error counted', async () => (await page.textContent('#compileStatus')).trim() === '1 error', 15000);
   await page.waitForSelector('#codeHost .cm-lintRange-error');
   assert.match(await page.$eval('#codeHost .cm-lintRange-error', (m) => m.closest('.cm-line').textContent), /FAKEERROR/);
   assert.equal(await page.$$eval('#codeHost .cm-lint-marker-error', (ms) => ms.length), 1, 'one dot in the gutter');
 
-  await page.keyboard.press('Control+f');
+  await page.keyboard.press('ControlOrMeta+f');
   await page.waitForSelector('#findBar:not(.hidden)');
   await page.keyboard.type('More');
   await page.click('#codeHost .cm-line >> nth=0');
@@ -902,7 +913,7 @@ test('editor help: LaTeX suggests citations and labels, closes \\begin on Enter,
   await waitForDom(() => document.getElementById('findBar').classList.contains('hidden'));
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), true, 'one Escape closed find, with text selected in the editor');
 
-  await page.keyboard.press('Control+p');
+  await page.keyboard.press('ControlOrMeta+p');
   await page.keyboard.type('fold all');
   await waitForDom(() => [...document.querySelectorAll('#paletteList [role="option"]')].some((o) => /Fold all sections/.test(o.textContent)));
   await page.keyboard.press('Escape');
@@ -911,7 +922,7 @@ test('editor help: LaTeX suggests citations and labels, closes \\begin on Enter,
   await clickRow('refs.bib');
   await waitForDom(() => document.getElementById('titleInput').value === 'refs.bib');
   await page.click('#codeHost .cm-line >> nth=0');
-  await page.keyboard.press('Control+End');
+  await page.keyboard.press(DOC_END);
   await page.keyboard.type('@art');
   await page.waitForSelector('.cm-tooltip-autocomplete');
   assert.ok((await suggestions()).some((s) => /article/.test(s)), 'BibTeX entry types are suggested');
@@ -932,7 +943,7 @@ test('file-backed notes: open a Markdown file, edit it on disk both ways, view a
   }, [mdPath, pdfPath]);
 
   await useSourceMode(true);
-  await page.keyboard.press('Control+o');
+  await page.keyboard.press('ControlOrMeta+o');
   await waitFor('two file notes linked', () => readNotes().notes.filter(isLinkedFile).length === 2);
   const mdNote = readNotes().notes.find((n) => n.filePath && n.filePath.endsWith('External note.md'));
   assert.equal(mdNote.title, 'External note.md');
@@ -973,7 +984,7 @@ test('file-backed notes: open a Markdown file, edit it on disk both ways, view a
 
   const outside = '# From disk\n\nwritten by another program while typing\n';
   await focusBody();
-  await page.keyboard.press('Control+End');
+  await page.keyboard.press(DOC_END);
   await page.keyboard.type('x');
   fs.writeFileSync(mdPath, outside);
   await waitForDomWithin(10000, () => document.getElementById('bodyInput').value.includes('while typing') && !document.getElementById('bodyInput').value.includes('x'));
@@ -983,7 +994,7 @@ test('file-backed notes: open a Markdown file, edit it on disk both ways, view a
 
   const softPath = path.join(fileDir, 'soft.md');
   fs.writeFileSync(softPath, 'first line\nsecond line\n');
-  await page.keyboard.press('Control+e');
+  await page.keyboard.press('ControlOrMeta+e');
   await waitFor('rendered preferred', () => readNotes().settings.editorMode === 'rendered');
   await page.evaluate((p) => window.notesApi.files.link([p]), softPath);
   await waitFor('soft file linked', () => readNotes().notes.some((n) => n.filePath && n.filePath.endsWith('soft.md')));
@@ -1071,9 +1082,9 @@ test('file-backed notes: open a Markdown file, edit it on disk both ways, view a
   assert.equal(await shown('#pdfFormat'), false);
   await page.evaluate((t) => { if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; }, themeBefore);
 
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
-  const globalClaudeMd = path.join(os.homedir(), '.claude', 'CLAUDE.md').toLowerCase();
+  const globalClaudeMd = path.join(agentHome, '.claude', 'CLAUDE.md').toLowerCase();
   const isGlobalClaudeMd = (filePath) => !!filePath && filePath.toLowerCase() === globalClaudeMd;
   await page.click('#agentFilesBtn');
   await waitFor('agent files folder exists', () => readNotes().folders.some((f) => f.name === 'Agent files'));
@@ -1084,7 +1095,7 @@ test('file-backed notes: open a Markdown file, edit it on disk both ways, view a
   const globalNote = readNotes().notes.find((n) => isGlobalClaudeMd(n.filePath));
   assert.equal(globalNote.folderId, agentFolder.id);
   assert.match(globalNote.title, /global/);
-  assert.ok(globalNote.body.includes('# Global instructions'), 'contents read from the real file');
+  assert.ok(globalNote.body.includes('# Global instructions'), 'contents read from the file');
 
   await page.click('.nav-item[data-view="all"]');
   for (const t of ['External note.md', 'paper.pdf', 'soft.md', 'tool.py']) {
@@ -1092,7 +1103,7 @@ test('file-backed notes: open a Markdown file, edit it on disk both ways, view a
     await waitFor(t + ' listed', () => revealRow({ id }), 8000);
     await page.evaluate((x) => document.querySelector('.note-row[data-id="' + x + '"]').click(), id);
     await waitForDom((x) => document.getElementById('titleInput').value === x, t);
-    await page.keyboard.press('Control+Shift+Delete');
+    await page.keyboard.press('ControlOrMeta+Shift+Delete');
     await waitFor(t + ' trashed', () => readNotes().notes.find((n) => n.title === t).trashedAt);
   }
   assert.ok(fs.existsSync(mdPath) && fs.existsSync(pdfPath), 'trashing a file note leaves the files alone');
@@ -1106,7 +1117,7 @@ test('file-backed notes: open a Markdown file, edit it on disk both ways, view a
     await window.notesApi.folders.delete(folderId);
   }, { ids: agentNoteIds, folderId: agentFolder.id });
   await waitFor('agent links removed', () => !readNotes().notes.some(isLinkedFile) && !readNotes().folders.some((f) => f.name === 'Agent files'));
-  assert.ok(fs.readFileSync(path.join(os.homedir(), '.claude', 'CLAUDE.md'), 'utf8').includes('# Global instructions'), 'the real file was never modified');
+  assert.equal(fs.readFileSync(path.join(agentHome, '.claude', 'CLAUDE.md'), 'utf8'), GLOBAL_AGENT_TEXT, 'destroying the linked note leaves the file alone');
   await page.click('.nav-item[data-view="all"]');
   await waitForDom(() => document.querySelectorAll('.note-row').length >= 2);
   await clickRow("Gamma (copy)");
@@ -1124,7 +1135,7 @@ test('vaults: a folder of Markdown becomes notes; new note writes a file; rename
   }, vaultDir);
 
   await useSourceMode(true);
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   await page.click('#vaultAddFolderBtn');
   const addedVaults = () => readNotes().vaults.filter((v) => !v.home);
@@ -1137,7 +1148,7 @@ test('vaults: a folder of Markdown becomes notes; new note writes a file; rename
   assert.equal(root.name, path.basename(vaultDir));
   assert.ok(readNotes().folders.some((f) => f.vaultId === vault.id && f.name === 'Work'));
 
-  await page.keyboard.press('Control+n');
+  await page.keyboard.press('ControlOrMeta+n');
   await waitForDom(() => document.activeElement && document.activeElement.id === 'titleInput');
   await page.fill('#titleInput', 'Shopping');
   await fillBody('- eggs\n');
@@ -1179,14 +1190,14 @@ test('vaults: a folder of Markdown becomes notes; new note writes a file; rename
 
   await clickRow("Groceries");
   await waitForDom(() => document.getElementById('titleInput').value === 'Groceries');
-  await page.keyboard.press('Control+Shift+Delete');
+  await page.keyboard.press('ControlOrMeta+Shift+Delete');
   await waitFor('moved to .trash', () => fs.existsSync(path.join(vaultDir, '.trash', 'Groceries.md')) && !fs.existsSync(path.join(vaultDir, 'Groceries.md')));
   await page.click('.nav-item[data-view="trash"]');
   await page.waitForSelector('#emptyTrashBtn:not(.hidden)', { timeout: 8000 });
   await page.click('#emptyTrashBtn');
   await waitFor('deleted from .trash', () => !fs.existsSync(path.join(vaultDir, '.trash', 'Groceries.md')));
 
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   await page.waitForSelector('.vault-item', { timeout: 8000 });
   assert.match(await page.textContent('.vault-item .vault-status'), /Plain folder/);
@@ -1209,19 +1220,19 @@ test('bot: runs Claude Code in the notes folder, streams output, and its edits c
   await useSourceMode(true);
   await fillBody('bot target body');
   await waitFor('body saved', () => findNote('Gamma (copy)').body === 'bot target body');
-  await page.keyboard.press('Control+Shift+a');
+  await page.keyboard.press('ControlOrMeta+Shift+a');
   await page.waitForSelector('#botPanel:not(.hidden)');
   assert.match(await page.textContent('#botScope'), /your notes folder/);
   await app.evaluate(() => { process.env.FAKE_CLAUDE_AUTH = 'apiKey'; });
   await page.fill('#botPrompt', 'Append a bullet to the current note');
-  await page.keyboard.press('Control+Enter');
+  await page.keyboard.press('ControlOrMeta+Enter');
   await waitForDomWithin(10000, () => /bills API credits/.test(document.getElementById('botOutput').textContent));
   assert.doesNotMatch(await page.textContent('#botOutput'), /fake claude: cwd/, 'nothing ran');
   await app.evaluate(() => { process.env.FAKE_CLAUDE_AUTH = 'none'; });
-  await page.keyboard.press('Control+Enter');
+  await page.keyboard.press('ControlOrMeta+Enter');
   await waitForDomWithin(10000, () => /not signed in/.test(document.getElementById('botOutput').textContent));
   await app.evaluate(() => { delete process.env.FAKE_CLAUDE_AUTH; });
-  await page.keyboard.press('Control+Enter');
+  await page.keyboard.press('ControlOrMeta+Enter');
   await waitForDomWithin(20000, () => [...document.querySelectorAll('#botOutput .bot-meta')].some((s) => s.textContent.startsWith('\nDone')));
   const out = await page.textContent('#botOutput');
   assert.match(out, /Claude Code, on your Claude Max subscription \(no API credits\)/);
@@ -1247,7 +1258,7 @@ test('bot: runs Claude Code in the notes folder, streams output, and its edits c
   await page.evaluate(async (id) => { await window.notesApi.notes.trash(id); await window.notesApi.notes.destroy(id); }, botNote.id);
   await fillBody('pure text');
   await waitFor('body restored', () => findNote('Gamma (copy)').body === 'pure text');
-  await page.keyboard.press('Control+Shift+a');
+  await page.keyboard.press('ControlOrMeta+Shift+a');
   await waitForDom(() => document.getElementById('botPanel').classList.contains('hidden'));
 });
 
@@ -1260,7 +1271,7 @@ test('stickies: a note becomes a desktop window; edits flow both ways; colour an
   assert.equal(await toolLabel('#stickyBtn'), 'Stick to the desktop');
 
   const stickyPromise = app.waitForEvent('window', { timeout: 15000 });
-  await page.keyboard.press('Control+Shift+t');
+  await page.keyboard.press('ControlOrMeta+Shift+t');
   const sticky = await stickyPromise;
   sticky.on('pageerror', (e) => rendererErrors.push('sticky pageerror: ' + e.message));
   sticky.on('console', (m) => { if (m.type() === 'error') rendererErrors.push('sticky: ' + m.text()); });
@@ -1272,7 +1283,7 @@ test('stickies: a note becomes a desktop window; edits flow both ways; colour an
   assert.match(await sticky.textContent('#stickyTitle'), /Gamma \(copy\)/);
 
   await sticky.click('#stickyEditor .rich-editor-content');
-  await sticky.keyboard.press('Control+End');
+  await sticky.keyboard.press(DOC_END);
   await sticky.keyboard.type('eggs');
   await waitFor('sticky edit saved', () => /eggs/.test(findNote('Gamma (copy)').body), 8000);
   await waitForDomWithin(8000, () => /eggs/.test(document.getElementById('bodyInput').value));
@@ -1352,20 +1363,20 @@ test('undo after switching notes does nothing; typing with the find bar open doe
   await waitForDom((id) => !!document.querySelector('.note-row.is-active[data-id="' + id + '"]'), other.id);
   const before = await page.evaluate(() => document.getElementById('bodyInput').value);
   await page.click('.rich-editor-content');
-  await page.keyboard.press('Control+z');
-  await page.keyboard.press('Control+z');
+  await page.keyboard.press('ControlOrMeta+z');
+  await page.keyboard.press('ControlOrMeta+z');
   await sleep(600);
   assert.equal(await page.evaluate(() => document.getElementById('bodyInput').value), before, 'undo did not bring the other note back');
   assert.equal(findNote(other.title).body, before);
   await clickRow("Gamma (copy)");
   await waitForDom(() => document.getElementById('titleInput').value === 'Gamma (copy)');
   await useSourceMode(true);
-  await page.keyboard.press('Control+f');
+  await page.keyboard.press('ControlOrMeta+f');
   await page.waitForSelector('#findBar:not(.hidden)');
   await page.fill('#findInput', 'gamma');
   await waitForDom(() => document.getElementById('findCount').textContent === '1/1');
   await clickBody();
-  await page.keyboard.press('Control+End');
+  await page.keyboard.press(DOC_END);
   await page.keyboard.type(' plus gamma');
   await waitFor('typed intact', () => findNote('Gamma (copy)').body === 'gamma text plus gamma');
   await waitForDom(() => /\/2$/.test(document.getElementById('findCount').textContent));
@@ -1381,7 +1392,7 @@ test('find in note counts and steps through matches; print asks the system to pr
   await useSourceMode(true);
   await fillBody('- needle one\n- hay\n- needle two\n');
   await waitFor('body saved', () => findNote('Gamma (copy)').body === '- needle one\n- hay\n- needle two\n');
-  await page.keyboard.press('Control+f');
+  await page.keyboard.press('ControlOrMeta+f');
   await page.waitForSelector('#findBar:not(.hidden)');
   await page.fill('#findInput', 'needle');
   await waitForDomWithin(8000, () => document.getElementById('findCount').textContent === '1/2');
@@ -1400,7 +1411,7 @@ test('find in note counts and steps through matches; print asks the system to pr
   await page.click('#findInput');
   await page.keyboard.press('Escape');
   await useSourceMode(false);
-  await page.keyboard.press('Control+f');
+  await page.keyboard.press('ControlOrMeta+f');
   await page.waitForSelector('#findBar:not(.hidden)');
   await page.fill('#findInput', 'NEEDLE');
   await waitForDomWithin(8000, () => document.getElementById('findCount').textContent === '1/2');
@@ -1408,7 +1419,7 @@ test('find in note counts and steps through matches; print asks the system to pr
   await page.keyboard.press('Enter');
   await waitForDomWithin(8000, () => document.getElementById('findCount').textContent === '2/2');
   await page.click('.rich-editor-content');
-  await page.keyboard.press('Control+End');
+  await page.keyboard.press(DOC_END);
   await page.keyboard.type(' needle three');
   await waitForDomWithin(8000, () => /\/3$/.test(document.getElementById('findCount').textContent));
   await page.fill('#findInput', 'onehay');
@@ -1418,7 +1429,7 @@ test('find in note counts and steps through matches; print asks the system to pr
   await page.keyboard.press('Escape');
   await waitForDom(() => !CSS.highlights.has('notes-find'));
   await useSourceMode(true);
-  await page.keyboard.press('Control+f');
+  await page.keyboard.press('ControlOrMeta+f');
   await page.waitForSelector('#findBar:not(.hidden)');
   await page.fill('#findInput', 'zzzz-not-here');
   await waitForDomWithin(8000, () => document.getElementById('findCount').textContent === 'No matches');
@@ -1427,7 +1438,7 @@ test('find in note counts and steps through matches; print asks the system to pr
   await waitForDomWithin(2000, () => !document.getElementById('app').classList.contains('hidden'));
   const visible = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible());
   assert.equal(visible, true, 'Escape in the find bar must not hide the app');
-  await page.keyboard.press('Control+Shift+p');
+  await page.keyboard.press('ControlOrMeta+Shift+p');
   await waitForDomWithin(8000, () => /Print: dry run/.test(document.getElementById('toast').textContent));
   await fillBody('pure text');
   await waitFor('body restored', () => findNote('Gamma (copy)').body === 'pure text');
@@ -1442,7 +1453,7 @@ test('find in note: match case and whole word narrow the matches by button, Alt+
   await waitFor('body saved', () => findNote('Gamma (copy)').body === body);
   const total = (n) => waitFor('find total ' + n, async () => (await page.$eval('#findCount', (e) => e.textContent)).endsWith('/' + n));
   const pressed = (sel) => page.$eval(sel, (b) => b.getAttribute('aria-pressed') === 'true' && b.classList.contains('is-on'));
-  await page.keyboard.press('Control+f');
+  await page.keyboard.press('ControlOrMeta+f');
   await page.waitForSelector('#findBar:not(.hidden)');
   await page.fill('#findInput', 'needle');
   await total(4);
@@ -1460,7 +1471,7 @@ test('find in note: match case and whole word narrow the matches by button, Alt+
     await page.keyboard.press('Alt+w');
     await total(4);
 
-    await page.keyboard.press('Control+e');
+    await page.keyboard.press('ControlOrMeta+e');
     await page.waitForSelector('#richEditor:not(.hidden)');
     await total(4);
     await page.click('#findCaseBtn');
@@ -1470,7 +1481,7 @@ test('find in note: match case and whole word narrow the matches by button, Alt+
     await page.click('#findWordBtn');
     await total(3);
 
-    await page.keyboard.press('Control+h');
+    await page.keyboard.press('ControlOrMeta+h');
     await page.waitForSelector('#replaceRow:not(.hidden)');
     await page.fill('#replaceInput', 'pin');
     await page.click('#replaceAllBtn');
@@ -1488,7 +1499,7 @@ test('reminders: set from the dialog, shown on the card and in the Reminders vie
   const id = findNote('Gamma (copy)').id;
   assert.equal(await toolLabel('#remindBtn'), 'Remind me…');
   const before = Date.now();
-  await page.keyboard.press('Control+Shift+m');
+  await page.keyboard.press('ControlOrMeta+Shift+m');
   await page.waitForSelector('#remindDialog[open]');
   assert.match(await page.textContent('#remindCurrent'), /No reminder/);
   await page.click('#remindQuick [data-pick="1h"]');
@@ -1504,7 +1515,7 @@ test('reminders: set from the dialog, shown on the card and in the Reminders vie
   await waitFor('marked reminded', () => { const n = findNote('Gamma (copy)'); return n.remindedAt && n.remindedAt >= n.remindAt; });
   await waitForDomWithin(8000, () => !!document.querySelector('.note-row .remind-mark.is-overdue'));
   await waitForDom(() => document.getElementById('countReminders').classList.contains('is-overdue'));
-  await page.keyboard.press('Control+Shift+m');
+  await page.keyboard.press('ControlOrMeta+Shift+m');
   await page.waitForSelector('#remindDialog[open]');
   assert.match(await page.textContent('#remindCurrent'), /went off/);
   await page.click('#remindClearBtn');
@@ -1514,7 +1525,7 @@ test('reminders: set from the dialog, shown on the card and in the Reminders vie
   await page.click('.nav-item[data-view="all"]');
   await clickRow("Gamma (copy)");
   await waitForDom(() => document.getElementById('titleInput').value === 'Gamma (copy)');
-  await page.keyboard.press('Control+Shift+m');
+  await page.keyboard.press('ControlOrMeta+Shift+m');
   await page.waitForSelector('#remindDialog[open]');
   await page.fill('#remindInput', '2031-01-02T09:30');
   await page.click('#remindSetBtn');
@@ -1536,7 +1547,7 @@ test('share: copy as Markdown, rich text and plain text; email via mailto; save 
     global.__shell.external = [];
   }, { pdf: pdfPath, html: htmlPath });
   const share = async (action) => {
-    await page.keyboard.press('Control+Shift+s');
+    await page.keyboard.press('ControlOrMeta+Shift+s');
     await page.waitForSelector('#shareMenu:not(.hidden)');
     await page.click('#shareMenu [data-action="' + action + '"]');
     await waitForDom(() => document.getElementById('shareMenu').classList.contains('hidden'));
@@ -1544,7 +1555,7 @@ test('share: copy as Markdown, rich text and plain text; email via mailto; save 
   await share('copy-md');
   await waitFor('markdown on clipboard', () => app.evaluate(({ clipboard }) => clipboard.readText()).then((t) => /\*\*bold\*\* text/.test(t) && /Gamma \(copy\)/.test(t)));
   await share('copy-html');
-  await waitFor('html on clipboard', () => { const t = readHtmlClipboard(); return /<strong>bold<\/strong>/.test(t) && /<h1>Gamma \(copy\)<\/h1>/.test(t); }, 10000);
+  await waitFor('html on clipboard', async () => { const t = await readHtmlClipboard(); return /<strong>bold<\/strong>/.test(t) && /<h1>Gamma \(copy\)<\/h1>/.test(t); }, 10000);
   await share('copy-text');
   const plain = await app.evaluate(({ clipboard }) => clipboard.readText());
   assert.ok(/bold text/.test(plain) && !/\*\*/.test(plain), 'plain text has no Markdown markers: ' + JSON.stringify(plain));
@@ -1561,7 +1572,7 @@ test('share: copy as Markdown, rich text and plain text; email via mailto; save 
   const html = fs.readFileSync(htmlPath, 'utf8');
   assert.match(html, /<title>Gamma \(copy\)<\/title>/);
   assert.match(html, /<strong>bold<\/strong>/);
-  await page.keyboard.press('Control+Shift+s');
+  await page.keyboard.press('ControlOrMeta+Shift+s');
   await page.waitForSelector('#shareMenu:not(.hidden)');
   await page.keyboard.press('Escape');
   await waitForDom(() => document.getElementById('shareMenu').classList.contains('hidden'));
@@ -1577,7 +1588,7 @@ test('locking: a password locks the note, the file holds no plaintext, wrong pas
   await fillBody('the launch code is 4242-flamingo');
   await waitFor('body saved', () => findNote('Gamma (copy)').body === 'the launch code is 4242-flamingo');
   const id = findNote('Gamma (copy)').id;
-  await page.keyboard.press('Control+l');
+  await page.keyboard.press('ControlOrMeta+l');
   await page.waitForSelector('#lockDialog[open]');
   await page.fill('#lockPassword', 'pw-one');
   await page.fill('#lockPassword2', 'pw-two');
@@ -1617,6 +1628,7 @@ test('locking: a password locks the note, the file holds no plaintext, wrong pas
   assert.equal(await page.inputValue('#bodyInput'), 'the launch code is 9999-pelican');
   await page.evaluate(() => window.notesApi.app.hide());
   await waitFor('hidden', () => app.evaluate(({ BrowserWindow }) => !BrowserWindow.getAllWindows()[0].isVisible()));
+  await waitForDom(() => !document.getElementById('lockScreen').classList.contains('hidden'));
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].showInactive());
   await page.waitForSelector('#lockScreen:not(.hidden)', { timeout: 8000 });
   assert.equal(await page.inputValue('#bodyInput'), '', 'plaintext cleared from the editor');
@@ -1668,7 +1680,7 @@ test('the flat list shows cards: title, a two-line snippet, the time and tags; t
     const otherRow = await page.$eval('#noteList .note-row:not([data-id="' + note.id + '"])', (c) => c.getBoundingClientRect().height);
     assert.ok(otherRow >= 40, 'every flat row is a card: ' + otherRow);
 
-    await page.keyboard.press('Control+Shift+f');
+    await page.keyboard.press('ControlOrMeta+Shift+f');
     await page.keyboard.type('lazy dog');
     await page.waitForSelector(card + ' .card-snippet .mark');
     assert.equal(await page.$eval(card + ' .card-snippet', (s) => s.querySelector('.mark').textContent.toLowerCase()), 'lazy');
@@ -1690,7 +1702,7 @@ test('the flat list shows cards: title, a two-line snippet, the time and tags; t
 test('the palette shows a note with its folder, or with its age when it has none', async () => {
   const shown = await typeNote('Palette hint shown', 'x');
   await typeNote('Palette hint from here', 'y');
-  await page.keyboard.press('Control+p');
+  await page.keyboard.press('ControlOrMeta+p');
   await page.waitForSelector('#palette[open]');
   await page.keyboard.type('Palette hint');
   const hintOf = (title) => page.evaluate((t) => {
@@ -1706,7 +1718,7 @@ test('the palette shows a note with its folder, or with its age when it has none
   for (const title of ['Palette hint from here', 'Palette hint shown']) {
     await clickRow(title);
     await waitForDom((t) => document.getElementById('titleInput').value === t, title);
-    await page.keyboard.press('Control+Shift+Delete');
+    await page.keyboard.press('ControlOrMeta+Shift+Delete');
     await waitFor(title + ' trashed', () => findNote(title).trashedAt);
     await page.evaluate((id) => window.notesApi.notes.destroy(id), findNote(title).id);
   }
@@ -1728,7 +1740,7 @@ test('the More menu copies the file name or the path of the open note, from the 
   await waitForDom(() => document.getElementById('moreMenu').classList.contains('hidden'));
   assert.equal(await page.$eval('#toast', (t) => t.textContent), 'Copied ' + path.basename(file));
 
-  await page.keyboard.press('Control+p');
+  await page.keyboard.press('ControlOrMeta+p');
   await page.waitForSelector('#palette[open]');
   await page.keyboard.type('>Copy path');
   await page.waitForSelector('.palette-item.is-active:has-text("Copy path")');
@@ -1736,7 +1748,7 @@ test('the More menu copies the file name or the path of the open note, from the 
   await waitFor('path on the clipboard', async () => (await readClipboard()) === file);
 
   const throwaway = await typeNote('Throwaway for copy', 'x');
-  await page.keyboard.press('Control+Shift+Delete');
+  await page.keyboard.press('ControlOrMeta+Shift+Delete');
   await waitFor('throwaway trashed', () => findNote('Throwaway for copy').trashedAt);
   await page.click('.nav-item[data-view="trash"]');
   await clickRow('Throwaway for copy');
@@ -1758,7 +1770,7 @@ test('live share: the app hosts a note; another participant over HTTP sees edits
   await fillBody('shared v1');
   await waitFor('body saved', () => findNote('Gamma (copy)').body === 'shared v1');
   const id = findNote('Gamma (copy)').id;
-  await page.keyboard.press('Control+Shift+s');
+  await page.keyboard.press('ControlOrMeta+Shift+s');
   await page.waitForSelector('#shareMenu:not(.hidden)');
   await page.click('#shareMenu [data-action="live-host"]');
   await page.waitForSelector('#liveDialog[open]');
@@ -1792,7 +1804,7 @@ test('live share: the app hosts a note; another participant over HTTP sees edits
   es.destroy();
   assert.equal(findNote('Gamma (copy)').body, 'shared v3 from the other side');
   const before = readNotes().notes.length;
-  await page.keyboard.press('Control+Shift+s');
+  await page.keyboard.press('ControlOrMeta+Shift+s');
   await page.waitForSelector('#shareMenu:not(.hidden)');
   await page.click('#shareMenu [data-action="live-join"]');
   await page.waitForSelector('#liveDialog[open]');
@@ -1830,7 +1842,7 @@ test('replace in note: one at a time and all, in source and rendered views', asy
   await useSourceMode(true);
   await fillBody('İstanbul foo bar foo');
   await waitFor('turkish saved', () => findNote('Gamma (copy)').body === 'İstanbul foo bar foo');
-  await page.keyboard.press('Control+h');
+  await page.keyboard.press('ControlOrMeta+h');
   await page.waitForSelector('#replaceRow:not(.hidden)');
   await page.fill('#findInput', 'foo');
   await waitForDom(() => document.getElementById('findCount').textContent === '1/2');
@@ -1840,7 +1852,7 @@ test('replace in note: one at a time and all, in source and rendered views', asy
   await page.keyboard.press('Escape');
   await fillBody('cat sat\ncat ran\ncat hid\n');
   await waitFor('saved', () => findNote('Gamma (copy)').body === 'cat sat\ncat ran\ncat hid\n');
-  await page.keyboard.press('Control+h');
+  await page.keyboard.press('ControlOrMeta+h');
   await page.waitForSelector('#replaceRow:not(.hidden)');
   await page.fill('#findInput', 'cat');
   await waitForDom(() => document.getElementById('findCount').textContent === '1/3');
@@ -1856,7 +1868,7 @@ test('replace in note: one at a time and all, in source and rendered views', asy
   await waitForDom(() => document.getElementById('findCount').textContent === 'No matches');
   await page.keyboard.press('Escape');
   await useSourceMode(false);
-  await page.keyboard.press('Control+h');
+  await page.keyboard.press('ControlOrMeta+h');
   await page.waitForSelector('#replaceRow:not(.hidden)');
   await page.fill('#findInput', 'dog');
   await waitForDom(() => document.getElementById('findCount').textContent === '1/3');
@@ -1879,7 +1891,7 @@ test('history: earlier versions are listed and one can be restored', { timeout: 
   await fillBody('version two');
   await waitFor('v2 saved', () => findNote('Gamma (copy)').body === 'version two');
   await sleep(1200);
-  await page.keyboard.press('Control+Shift+h');
+  await page.keyboard.press('ControlOrMeta+Shift+h');
   await page.waitForSelector('#historyDialog[open]');
   await waitForDomWithin(15000, () => document.querySelectorAll('#historyList li').length >= 1);
   await waitForDom(() => /version one/.test(document.getElementById('historyList').textContent) || /version one/.test(document.getElementById('historyPreview').textContent));
@@ -1915,12 +1927,12 @@ test('attachments and voice memos: files are copied in and linked; links open th
     dialog.showOpenDialog = async (_w, opts) => (/Attach/.test(opts.title) ? { canceled: false, filePaths: [p] } : { canceled: true, filePaths: [] });
     global.__shell.opened = []; global.__shell.shown = [];
   }, src);
-  await page.keyboard.press('Control+Shift+o');
+  await page.keyboard.press('ControlOrMeta+Shift+o');
   await waitFor('attachment copied', () => fs.existsSync(path.join(dataDir, 'attachments', 'budget.csv')));
   await waitFor('link in note', () => /\[📎 budget\.csv\]\(attachment:\/\/budget\.csv\)/.test(findNote('Gamma (copy)').body));
   await useSourceMode(false);
   await page.waitForSelector('.rich-editor-content a[href^="attachment://"]');
-  await page.click('.rich-editor-content a[href^="attachment://"]', { modifiers: ['Control'] });
+  await page.click('.rich-editor-content a[href^="attachment://"]', { modifiers: ['ControlOrMeta'] });
   await waitFor('opened', () => shellCalls().then((s) => s.opened.length === 1 && /attachments[\\/]budget\.csv$/.test(s.opened[0])));
   assert.match(String(await page.evaluate(() => window.notesApi.attachments.open('attachment://..%2F..%2Fnotes.json'))), /Not an attachment|not found/);
   fs.writeFileSync(path.join(dataDir, 'attachments', 'evil.bat'), '@echo off');
@@ -1929,7 +1941,7 @@ test('attachments and voice memos: files are copied in and linked; links open th
   assert.equal((await shellCalls()).opened.length, 1, 'evil.bat was not handed to its default app');
   assert.match(String(await page.evaluate(() => window.notesApi.attachments.open('attachment://evil.bat.'))), /Not an attachment/);
   assert.match(String(await page.evaluate(() => window.notesApi.attachments.open('attachment://evil.bat%3A%3A%24DATA'))), /Not an attachment/);
-  await page.keyboard.press('Control+Shift+g');
+  await page.keyboard.press('ControlOrMeta+Shift+g');
   await waitForDomWithin(8000, () => document.getElementById('recordBtn').classList.contains('is-recording'));
   await sleep(1200);
   await clickTool('#recordBtn');
@@ -1941,8 +1953,8 @@ test('attachments and voice memos: files are copied in and linked; links open th
   await waitFor('saved2', () => findNote('Gamma (copy)').body === 'see also');
   await useSourceMode(false);
   await page.click('.rich-editor-content');
-  await page.keyboard.press('Control+a');
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.waitForSelector('#linkDialog[open]');
   await page.fill('#linkInput', deriveTitle(other));
   const otherRow = '#linkResults [role="option"][data-id="' + other.id + '"]';
@@ -1950,7 +1962,7 @@ test('attachments and voice memos: files are copied in and linked; links open th
   assert.equal(await page.$$eval('#linkResults [role="option"]', (rows) => rows.length <= 6), true, 'at most six rows');
   await page.click(otherRow);
   await waitFor('note link saved', () => findNote('Gamma (copy)').body === '[see also](note://' + other.id + ')');
-  await page.keyboard.press('Control+p');
+  await page.keyboard.press('ControlOrMeta+p');
   await page.waitForSelector('#palette[open]');
   await page.keyboard.type('>Link the selected text');
   await waitForDom(() => { const a = document.querySelector('.palette-item.is-active'); return !!a && a.textContent.includes('Link the selected text'); });
@@ -1968,13 +1980,13 @@ test('attachments and voice memos: files are copied in and linked; links open th
   await page.keyboard.press('Escape');
   await waitForDom(() => !document.getElementById('linkDialog').open);
   assert.equal(findNote('Gamma (copy)').body, '[see also](note://' + other.id + ')', 'closing without applying keeps the link');
-  await page.click('.rich-editor-content a[href^="note://"]', { modifiers: ['Control'] });
+  await page.click('.rich-editor-content a[href^="note://"]', { modifiers: ['ControlOrMeta'] });
   await waitForDom((id) => !!document.querySelector('.note-row.is-active[data-id="' + id + '"]'), other.id);
   await clickRow("Gamma (copy)");
   await waitForDom(() => document.getElementById('titleInput').value === 'Gamma (copy)');
   await page.click('.rich-editor-content');
-  await page.keyboard.press('Control+a');
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.waitForSelector('#linkDialog[open]');
   await waitForDom(() => !document.getElementById('linkRemoveBtn').classList.contains('hidden'));
   await page.click('#linkRemoveBtn');
@@ -1984,8 +1996,8 @@ test('attachments and voice memos: files are copied in and linked; links open th
   await waitFor('a link without a scheme saved', () => findNote('Gamma (copy)').body === '[kept](foo.com)');
   await useSourceMode(false);
   await page.click('.rich-editor-content');
-  await page.keyboard.press('Control+a');
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('ControlOrMeta+k');
   await page.waitForSelector('#linkDialog[open]');
   await sleep(400);
   assert.deepEqual(await page.evaluate(() => { const a = document.querySelector('#linkResults .is-active'); return a && [a.querySelector('.lbl').textContent, a.querySelector('.keys').textContent]; }), ['foo.com', 'Current link'], 'the link as written stays chosen after the notes load');
@@ -2054,10 +2066,10 @@ test('books: a folder becomes a book with page tabs; pages turn, get added and r
   assert.equal(await page.evaluate(() => document.getElementById('bookPrevBtn').disabled), true);
   await page.click('#bookNextBtn');
   await waitForDom((id) => document.querySelector('#bookTabs .book-tab.is-active') && document.querySelector('#bookTabs .book-tab.is-active').dataset.id === id, two.id);
-  await page.keyboard.press('Control+PageDown');
+  await page.keyboard.press('ControlOrMeta+PageDown');
   await waitForDom((id) => document.getElementById('titleInput').value === 'Chapter 3', three.id);
   assert.equal(await page.evaluate(() => document.getElementById('bookNextBtn').disabled), true);
-  await page.keyboard.press('Control+PageUp');
+  await page.keyboard.press('ControlOrMeta+PageUp');
   await waitForDom(() => document.getElementById('titleInput').value === 'Chapter 2');
   await page.click('#bookTabs .book-tab[data-id="' + one.id + '"]');
   await waitForDom(() => document.getElementById('titleInput').value === 'Chapter 1');
@@ -2104,12 +2116,12 @@ test('speech: read aloud speaks the note and stops; dictation hands off to Windo
   await clickTool('#readAloudBtn');
   await waitForDom(() => !document.getElementById('readAloudBtn').classList.contains('is-on'));
   assert.equal(await page.evaluate(() => window.speechSynthesis.speaking), false);
-  await page.keyboard.press('Control+Shift+r');
+  await page.keyboard.press('ControlOrMeta+Shift+r');
   await waitForDom(() => document.getElementById('readAloudBtn').classList.contains('is-on'));
-  await page.keyboard.press('Control+Shift+r');
+  await page.keyboard.press('ControlOrMeta+Shift+r');
   await waitForDom(() => !document.getElementById('readAloudBtn').classList.contains('is-on'));
 
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   await page.$eval('#ttsRateInput', (i) => { i.value = '1.4'; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); });
   const options = await page.$$eval('#ttsVoiceSelect option', (o) => o.map((x) => x.value));
@@ -2121,7 +2133,7 @@ test('speech: read aloud speaks the note and stops; dictation hands off to Windo
   if (options.length > 1) await waitFor('voice persisted', () => readNotes().settings.ttsVoice === options[1]);
 
   const res = await page.evaluate(() => window.notesApi.app.dictate());
-  assert.deepEqual(res, { ok: true, method: 'windows-dictation', dryRun: true });
+  assert.deepEqual(res, process.platform === 'win32' ? { ok: true, method: 'windows-dictation', dryRun: true } : { ok: false, error: 'Dictation is only wired up for Windows here.' });
 });
 
 test('writing column: alignment and width settings move and size the block', async () => {
@@ -2137,7 +2149,7 @@ test('writing column: alignment and width settings move and size the block', asy
   assert.equal(before.maxWidth, 'none');
   assert.ok(Math.abs(before.width - before.paneWidth) < 2, 'fills the pane: ' + before.width + ' vs ' + before.paneWidth);
 
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   assert.equal(await page.$eval('#editorWidthInput', (i) => i.disabled), true);
   await page.uncheck('#editorFullWidthInput');
@@ -2162,7 +2174,7 @@ test('writing column: alignment and width settings move and size the block', asy
   await waitFor('width and alignment persisted', () => readNotes().settings.editorWidth === 600 && readNotes().settings.editorAlign === 'right');
   assert.equal((await col()).maxWidth, '600px', 'what was saved stays on the page');
 
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   await page.check('#editorFullWidthInput');
   await waitForDom(() => /full-width/.test(document.getElementById('editorColumn').className));
@@ -2186,7 +2198,7 @@ test('git history: edits are committed to a repo in the data folder', async () =
   assert.ok(tracked.includes('Gamma (copy).md') && !tracked.includes('notes.json'), 'the notes folder\'s files are tracked, not notes.json: ' + tracked.join(', '));
   assert.equal(fs.existsSync(path.join(dataDir, '.git')), false, 'the data folder itself is not a repo');
 
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   await waitForDom(() => /version/.test(document.getElementById('gitStatus').textContent));
   assert.equal(await page.$eval('#gitPushBtn', (b) => b.disabled), true, 'push disabled without a remote');
@@ -2220,7 +2232,7 @@ test('trash with undo, restore, delete forever, empty trash', async () => {
   await waitFor('undo restored', () => !findNote('Gamma (copy)').trashedAt);
   await waitForDom(() => document.getElementById('titleInput').value === 'Gamma (copy)');
 
-  await page.keyboard.press('Control+Shift+Delete');
+  await page.keyboard.press('ControlOrMeta+Shift+Delete');
   await waitFor('trashed again', () => findNote('Gamma (copy)').trashedAt);
   await page.click('.nav-item[data-view="trash"]');
   await waitForDom(() => document.querySelectorAll('.note-row').length === 1);
@@ -2252,7 +2264,7 @@ test('trash with undo, restore, delete forever, empty trash', async () => {
 
 test('settings: Keep Notes up to date is on by default, saves off, and Check for updates reports the harness mode', async () => {
   assert.equal(readNotes().settings.autoUpdate, true);
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   assert.equal(await page.isChecked('#autoUpdateInput'), true);
   await page.uncheck('#autoUpdateInput');
@@ -2264,21 +2276,21 @@ test('settings: Keep Notes up to date is on by default, saves off, and Check for
   await waitForDom(() => !document.getElementById('settingsDialog').open);
   await waitFor('auto-update off', () => readNotes().settings.autoUpdate === false);
 
-  await page.keyboard.press('Control+p');
+  await page.keyboard.press('ControlOrMeta+p');
   await page.keyboard.type('>Check for updates');
   await waitForDom(() => !!document.querySelector('.palette-item.is-active') && /Check for updates/.test(document.querySelector('.palette-item.is-active').textContent));
   await page.keyboard.press('Enter');
   await waitForDom(() => /does not update itself/.test(document.getElementById('toast').textContent));
   assert.equal(await page.evaluate(() => window.notesApi.app.updateStatus().then((s) => s.state)), 'off');
 
-  await page.keyboard.press('Control+p');
+  await page.keyboard.press('ControlOrMeta+p');
   await page.keyboard.type('>Update and restart Notes');
   await sleep(300);
   assert.equal(await page.$('.palette-item.is-active:has-text("Update and restart Notes")'), null, 'not offered while no update is pending');
   await page.keyboard.press('Escape');
   await waitForDom(() => !document.getElementById('palette').open);
 
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   await page.check('#autoUpdateInput');
   await page.click('#saveSettingsBtn');
@@ -2287,7 +2299,7 @@ test('settings: Keep Notes up to date is on by default, saves off, and Check for
 });
 
 test('settings: changes preview on the page and are written by Save changes; theme, font size, always on top, hotkey', async () => {
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   assert.equal(await page.$eval('#saveSettingsBtn', (b) => b.disabled), true, 'nothing to save yet');
 
@@ -2314,7 +2326,7 @@ test('settings: changes preview on the page and are written by Save changes; the
   assert.equal(await page.textContent('#hotkeyHint'), 'Ctrl + Alt + F10');
   console.log('  [settings] OS reports alwaysOnTop =', await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isAlwaysOnTop()));
 
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   await page.uncheck('#alwaysOnTopInput');
   await page.selectOption('#themeSelect', 'light');
@@ -2332,7 +2344,7 @@ test('settings: changes preview on the page and are written by Save changes; the
   assert.equal(readNotes().settings.theme, 'dark', 'discarded');
   assert.equal(readNotes().settings.alwaysOnTop, true, 'discarded');
 
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   await page.uncheck('#alwaysOnTopInput');
   await page.mouse.click(8, 8);
@@ -2343,7 +2355,7 @@ test('settings: changes preview on the page and are written by Save changes; the
   await waitFor('always on top cleared', () => readNotes().settings.alwaysOnTop === false);
   await waitForDom(() => /Settings saved/.test(document.getElementById('toast').textContent));
 
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   assert.equal(await page.textContent('#cancelSettingsBtn'), 'Close', 'nothing to cancel');
   await page.mouse.click(8, 8);
@@ -2352,7 +2364,7 @@ test('settings: changes preview on the page and are written by Save changes; the
 
   const accent = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
   const builtInAccent = await accent();
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   assert.equal(await page.$eval('.scheme-swatch[data-scheme="notes"]', (b) => b.getAttribute('aria-checked')), 'true');
   await page.click('.scheme-swatch[data-scheme="slate"]');
@@ -2363,11 +2375,11 @@ test('settings: changes preview on the page and are written by Save changes; the
   await waitForDom(() => !document.getElementById('settingsDialog').open);
   await waitFor('scheme persisted', () => readNotes().settings.colorScheme === 'slate');
 
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   await page.keyboard.press('Escape');
   await waitForDom(() => !document.getElementById('settingsDialog').open);
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   assert.equal(await page.$eval('.scheme-swatch[data-scheme="custom"] .swatch-sample', (s) => s.style.background), await page.$eval('.scheme-swatch[data-scheme="slate"] .swatch-sample', (s) => s.style.background), 'with nothing picked, Custom shows the chosen scheme as its start');
   await page.$eval('#customAccentInput', (i) => { i.value = '#aa0000'; i.dispatchEvent(new Event('input', { bubbles: true })); });
@@ -2377,7 +2389,7 @@ test('settings: changes preview on the page and are written by Save changes; the
   await waitForDom(() => !document.getElementById('settingsDialog').open);
   await waitFor('custom persisted', () => readNotes().settings.colorScheme === 'custom' && readNotes().settings.customColors.dark.accent === '#aa0000');
 
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   await page.click('#schemeResetBtn');
   await waitForDom(() => document.querySelector('.scheme-swatch[data-scheme="notes"]').getAttribute('aria-checked') === 'true');
@@ -2387,9 +2399,9 @@ test('settings: changes preview on the page and are written by Save changes; the
   await waitFor('reset persisted', () => readNotes().settings.colorScheme === 'notes' && readNotes().settings.customColors === null);
   await page.click('#toggleSidebarBtn');
   await waitForDom(() => document.getElementById('app').classList.contains('sidebar-collapsed'));
-  await page.keyboard.press('Control+\\');
+  await page.keyboard.press('ControlOrMeta+\\');
   await waitForDom(() => !document.getElementById('app').classList.contains('sidebar-collapsed'));
-  await page.keyboard.press('Control+Shift+l');
+  await page.keyboard.press('ControlOrMeta+Shift+l');
   await waitForDom(() => document.documentElement.dataset.theme === 'light');
 });
 
@@ -2427,7 +2439,7 @@ test('hidden sidebar: the pointer within 24px of the left edge floats it in, fur
     await page.mouse.move(600, 400);
     await waitFor('sidebar goes away again', async () => !(await isPeeking()));
   } finally {
-    await page.keyboard.press('Control+\\');
+    await page.keyboard.press('ControlOrMeta+\\');
     await waitFor('sidebar docked', async () => !(await isSidebarCollapsed()));
   }
 });
@@ -2483,7 +2495,7 @@ test('hidden sidebar: no rail and nothing in the tab bar; the toggles stay in it
     assert.equal(docked, 'drag', 'docked, the header still drags the window');
   } finally {
     if (await isSidebarCollapsed()) {
-      await page.keyboard.press('Control+\\');
+      await page.keyboard.press('ControlOrMeta+\\');
       await waitFor('sidebar docked', async () => !(await isSidebarCollapsed()));
     }
   }
@@ -2529,7 +2541,7 @@ test('export note, export all, and import through stubbed dialogs', async () => 
   await waitFor('note exported', () => fs.existsSync(outMd));
   assert.equal(fs.readFileSync(outMd, 'utf8'), '# Alpha\n\nfirst body\n');
 
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   await page.click('#exportAllBtn');
   await waitFor('all exported', () => fs.existsSync(outJson));
@@ -2563,7 +2575,7 @@ test('folders: create, nest, new note inside, move via select and drag, counts, 
   assert.equal(await page.$$eval('.note-row', (c) => c.length), 0, 'new folder is empty');
   step('created root folder');
 
-  await page.keyboard.press('Control+n');
+  await page.keyboard.press('ControlOrMeta+n');
   await waitForDom(() => document.activeElement && document.activeElement.id === 'titleInput');
   await page.fill('#titleInput', 'In Work');
   await waitFor('note created in folder', () => { const n = findNote('In Work'); return n && n.folderId === folderByName('Work').id; });
@@ -2650,7 +2662,7 @@ test('folders: create, nest, new note inside, move via select and drag, counts, 
   for (const t of ['In Work', 'Imported note']) {
     await clickRow(t);
     await waitForDom((x) => document.getElementById('titleInput').value === x, t);
-    await page.keyboard.press('Control+Shift+Delete');
+    await page.keyboard.press('ControlOrMeta+Shift+Delete');
     await waitFor(t + ' trashed', () => findNote(t).trashedAt);
   }
   await page.click('.nav-item[data-view="trash"]');
@@ -2717,7 +2729,7 @@ test('the folder view shows ten notes of a long folder and a "See N more" row; i
 
 test('tips: a small pop in the corner shows once for hiding the sidebar and for find, closes on click, and "Show the tips again" resets them', { timeout: 60000 }, async () => {
   await page.click('.nav-item[data-view="all"]');
-  await page.keyboard.press('Control+p');
+  await page.keyboard.press('ControlOrMeta+p');
   await page.waitForSelector('#palette[open]');
   await page.keyboard.type('>Show the tips again');
   await page.waitForSelector('.palette-item.is-active:has-text("Show the tips again")');
@@ -2728,7 +2740,7 @@ test('tips: a small pop in the corner shows once for hiding the sidebar and for 
   const docked = () => page.evaluate(() => !document.getElementById('app').classList.contains('sidebar-collapsed'));
   try {
     await page.mouse.move(600, 400);
-    await page.keyboard.press('Control+\\');
+    await page.keyboard.press('ControlOrMeta+\\');
     await waitFor('sidebar hidden', async () => !(await docked()));
     await waitFor('the sidebar tip shows', async () => /left edge/.test((await pop()) || ''));
     const box = await page.evaluate(() => { const p = document.getElementById('hintPop').getBoundingClientRect(); const e = document.getElementById('editor').getBoundingClientRect(); return { right: e.right - p.right, bottom: e.bottom - p.bottom, width: p.width, scrim: !!document.querySelector('.modal[open], dialog[open]') }; });
@@ -2738,16 +2750,16 @@ test('tips: a small pop in the corner shows once for hiding the sidebar and for 
     await page.click('#hintPop', { timeout: 4000 });
     await waitFor('a click closes it', async () => (await pop()) === null);
     await waitFor('remembered', () => readNotes().settings.hintsShown.includes('sidebar-hidden'));
-    await page.keyboard.press('Control+\\');
+    await page.keyboard.press('ControlOrMeta+\\');
     await waitFor('sidebar docked', docked);
-    await page.keyboard.press('Control+\\');
+    await page.keyboard.press('ControlOrMeta+\\');
     await waitFor('sidebar hidden again', async () => !(await docked()));
     await sleep(400);
     assert.equal(await pop(), null, 'the tip does not show twice');
-    await page.keyboard.press('Control+\\');
+    await page.keyboard.press('ControlOrMeta+\\');
     await waitFor('sidebar docked', docked);
 
-    await page.keyboard.press('Control+f');
+    await page.keyboard.press('ControlOrMeta+f');
     await page.waitForSelector('#findBar:not(.hidden)');
     await waitFor('the find tip shows', async () => /Alt\+C/.test((await pop()) || ''));
     await page.keyboard.press('Escape');
@@ -2757,7 +2769,7 @@ test('tips: a small pop in the corner shows once for hiding the sidebar and for 
     await waitFor('Esc closes the tip before hiding the window', async () => (await pop()) === null);
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), true, 'the window stayed');
 
-    await page.keyboard.press('Control+p');
+    await page.keyboard.press('ControlOrMeta+p');
     await page.waitForSelector('#palette[open]');
     await page.keyboard.type('>Show the tips again');
     await page.waitForSelector('.palette-item.is-active:has-text("Show the tips again")');
@@ -2765,7 +2777,7 @@ test('tips: a small pop in the corner shows once for hiding the sidebar and for 
     await waitFor('tips forgotten', () => readNotes().settings.hintsShown.length === 0);
   } finally {
     await page.evaluate(() => document.getElementById('hintPop').classList.add('hidden'));
-    if (!(await docked())) { await page.keyboard.press('Control+\\'); await waitFor('sidebar docked', docked); }
+    if (!(await docked())) { await page.keyboard.press('ControlOrMeta+\\'); await waitFor('sidebar docked', docked); }
     await page.evaluate((ids) => window.notesApi.settings.set({ hintsShown: ids }), ALL_HINTS);
     await page.evaluate((id) => window.notesApi.notes.destroy(id), sample.id);
   }
@@ -2973,23 +2985,23 @@ test('layout: panes scroll with the wheel; the note list hides and follows the o
   assert.ok(edWidth > 600, 'the editor takes the space: ' + edWidth);
   await page.click('#toggleListBtn');
   await waitFor('list shown', listShown);
-  await page.keyboard.press('Control+Shift+Backslash');
+  await page.keyboard.press('ControlOrMeta+Shift+Backslash');
   await waitFor('list hidden by key', async () => !(await listShown()));
   await page.emulateMedia({ media: 'print' });
   const printed = await page.evaluate(() => ({ display: getComputedStyle(document.getElementById('app')).display, left: document.getElementById('editorPane').getBoundingClientRect().left }));
   await page.emulateMedia({ media: 'screen' });
   assert.equal(printed.display, 'block');
   assert.ok(printed.left < 2, 'note starts at the left edge: ' + printed.left);
-  await page.keyboard.press('Control+Shift+f');
+  await page.keyboard.press('ControlOrMeta+Shift+f');
   await waitFor('list shown for search', listShown);
   await waitForDom(() => document.activeElement === document.getElementById('searchInput'));
-  await page.keyboard.press('Control+Shift+Backslash');
+  await page.keyboard.press('ControlOrMeta+Shift+Backslash');
   await waitFor('list hidden again', async () => !(await listShown()));
   await page.click('.nav-item[data-view="trash"]');
   await waitFor('list shown with no note open', listShown);
   await page.click('.nav-item[data-view="all"]');
   await waitFor('hidden again once a note is open', async () => !(await listShown()));
-  await page.keyboard.press('Control+Shift+Backslash');
+  await page.keyboard.press('ControlOrMeta+Shift+Backslash');
   await waitFor('list shown by key', listShown);
   await waitFor('shown state saved', () => readNotes().settings.listCollapsed === false);
   await page.evaluate(async ([a, b, f]) => { await window.notesApi.notes.destroy(a); await window.notesApi.notes.destroy(b); await window.notesApi.folders.delete(f); }, [inside.id, outside.id, folder.id]);
@@ -3011,7 +3023,7 @@ test('wheel: over the tab strip it scrolls the tabs sideways and clicks still la
   try {
     await page.click('.nav-item[data-view="all"]');
     await clickRowById(ids[0]);
-    for (const id of ids.slice(1, 14)) { await revealRow({ id }); await page.click('.note-row[data-id="' + id + '"]', { modifiers: ['Control'] }); }
+    for (const id of ids.slice(1, 14)) { await revealRow({ id }); await page.click('.note-row[data-id="' + id + '"]', { modifiers: ['ControlOrMeta'] }); }
     await waitForDom(() => document.querySelectorAll('#tabList .tab').length >= 14);
     const strip = await page.evaluate(() => { const t = document.getElementById('tabList'); t.scrollLeft = 0; return { sw: t.scrollWidth, cw: t.clientWidth }; });
     assert.ok(strip.sw > strip.cw, 'the tabs overflow their strip: ' + JSON.stringify(strip));
@@ -3045,7 +3057,7 @@ test('wheel: over the tab strip it scrolls the tabs sideways and clicks still la
     await wheelMoves(page, '#noteList', 'scrollTop', -200);
     await closeSplitIfOpen();
 
-    await page.keyboard.press('Control+,');
+    await page.keyboard.press('ControlOrMeta+,');
     await page.waitForSelector('#settingsDialog[open]');
     const scroller = await page.evaluate(() => { const all = [...document.querySelectorAll('#settingsDialog *')].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1); if (!all.length) return null; all[0].id = all[0].id || 'wheelSettingsScroller'; all[0].scrollTop = 0; return '#' + all[0].id; });
     assert.ok(scroller, 'Settings has a part that scrolls');
@@ -3055,7 +3067,7 @@ test('wheel: over the tab strip it scrolls the tabs sideways and clicks still la
     await waitForDom(() => !document.getElementById('settingsDialog').open);
   } finally {
     await closeSplitIfOpen().catch(() => {});
-    while (await page.$('#tabList .tab ~ .tab')) { await page.click('#tabList .tab.is-active .tab-title'); await page.keyboard.press('Control+w'); await sleep(80); }
+    while (await page.$('#tabList .tab ~ .tab')) { await page.click('#tabList .tab.is-active .tab-title'); await page.keyboard.press('ControlOrMeta+w'); await sleep(80); }
     await page.evaluate((list) => Promise.all(list.map((id) => window.notesApi.notes.destroy(id))), ids);
   }
 });
@@ -3120,7 +3132,7 @@ test('window state: Esc hides, a second launch re-shows the first instance, data
 });
 
 test('sync with GitHub: the History dialog leads to the sign-in code, Esc cancels it, and Settings shows the account state', async () => {
-  await page.keyboard.press('Control+Shift+b');
+  await page.keyboard.press('ControlOrMeta+Shift+b');
   await page.waitForSelector('#libraryDialog[open]');
   await waitForDom(() => /Sync with GitHub/.test(document.getElementById('libraryPrimaryBtn').textContent));
   assert.equal(await page.$eval('#libraryGithubBtn', (b) => b.classList.contains('hidden')), true, 'no second GitHub button while the primary is Sync with GitHub');
@@ -3141,7 +3153,7 @@ test('sync with GitHub: the History dialog leads to the sign-in code, Esc cancel
   await page.keyboard.press('Escape');
   await waitForDom(() => !document.getElementById('githubDialog').open);
 
-  await page.keyboard.press('Control+,');
+  await page.keyboard.press('ControlOrMeta+,');
   await page.waitForSelector('#settingsDialog[open]');
   await waitForDom(() => /Not signed in to GitHub/.test(document.getElementById('githubAccount').textContent));
   assert.match(await page.textContent('#githubSettingsBtn'), /Sync with GitHub/, 'the same label as the History dialog while no repository is set');
@@ -3182,7 +3194,8 @@ test('the top band matches the window buttons and never runs under them or the o
     const peer = document.querySelector('.pane-peer');
     const peerLeft = peer && peer.offsetParent ? peer.getBoundingClientRect().left : null;
     const rights = [...document.querySelectorAll('.tab-bar button')].filter((b) => b.offsetParent && !b.closest('.tab')).map((b) => b.getBoundingClientRect().right);
-    return { captionLeft: innerWidth - probe.width, captionH: wco.height, barH: bar.height, limit: peerLeft ?? innerWidth - probe.width, right: Math.max(0, ...rights) };
+    const width = document.documentElement.getBoundingClientRect().width;
+    return { captionLeft: width - probe.width, captionH: wco.height, barH: bar.height, limit: peerLeft ?? width - probe.width, right: Math.max(0, ...rights) };
   };
   const guestRight = () => Math.max(0, ...[...document.querySelectorAll('.tab-bar button')].filter((b) => b.offsetParent && !b.closest('.tab')).map((b) => b.getBoundingClientRect().right));
   const setZoom = (level) => app.evaluate(({ BrowserWindow }, l) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(l), level);
@@ -3194,7 +3207,7 @@ test('the top band matches the window buttons and never runs under them or the o
     await page.click('#moreSplitViewBtn');
   };
   await page.locator('.note-row').nth(0).click();
-  await page.keyboard.press('Control+t');
+  await page.keyboard.press('ControlOrMeta+t');
   await page.locator('.note-row').nth(1).click();
   try {
     for (const zoom of [0, 1]) {
@@ -3237,8 +3250,12 @@ const pageHtml = (heading) => '<!doctype html><html><head><title>Board</title></
   + '</script></body></html>';
 const headingIn = async (prefix) => { const f = pageFrame(prefix); return f ? f.evaluate(() => (document.getElementById('h') || {}).textContent).catch(() => '') : ''; };
 
-test('an HTML file opens as its page: scripts run, files beside it load, Ctrl+E edits the HTML, and the page follows saves and changes on disk', { timeout: 60000 }, async () => {
+test('an HTML file opens as its page: scripts run, files beside it load, Ctrl+E edits the HTML, and the page follows saves and changes on disk', { timeout: 60000 }, async (t) => {
   const errorsBefore = rendererErrors.length;
+  t.after(() => {
+    const kept = rendererErrors.slice(errorsBefore).filter((e) => !/Not allowed to load local resource|status of 404/.test(e));
+    rendererErrors.splice(errorsBefore, rendererErrors.length - errorsBefore, ...kept);
+  });
   const dir = tmpDir('notes-ui-page-');
   fs.mkdirSync(path.join(dir, 'data'));
   fs.writeFileSync(path.join(dir, 'data', 'items.json'), JSON.stringify({ items: ['alpha', 'beta'] }));
@@ -3265,13 +3282,13 @@ test('an HTML file opens as its page: scripts run, files beside it load, Ctrl+E 
   await waitForDom(() => document.getElementById('pageHost').classList.contains('hidden') && !document.getElementById('bodyInput').classList.contains('hidden'));
   assert.equal((await page.textContent('#sourceBtn')).trim(), 'Page', 'Ctrl+E from inside the page reached Notes');
   await fillBody(pageHtml('Edited'));
-  await page.keyboard.press('Control+e');
+  await page.keyboard.press('ControlOrMeta+e');
   await waitForDom(() => !document.getElementById('pageHost').classList.contains('hidden'));
   await waitFor('the edit saved to the file', () => fs.readFileSync(file, 'utf8').includes('Edited'));
   await waitFor('the page shows the saved edit', async () => (await headingIn('notespage://')) === 'Edited', 8000);
 
   fs.writeFileSync(file, pageHtml('Outside'));
-  await waitFor('the page follows a change on disk', async () => (await headingIn('notespage://')) === 'Outside', 15000);
+  await waitFor('the page follows a change on disk', async () => (await headingIn('notespage://')) === 'Outside', 15000, async () => ({ heading: await headingIn('notespage://'), hidden: await page.evaluate(() => document.hidden), frames: page.frames().map((f) => f.url()), src: await page.getAttribute('#pageView', 'src'), notice: await page.evaluate(() => !document.getElementById('pageNotice').classList.contains('hidden') && document.getElementById('pageNotice').textContent), saved: findNote('board.html').fileMtime, disk: fs.statSync(file).mtimeMs, bodyHasOutside: findNote('board.html').body.includes('Outside') }));
 
   const fileFrames = () => page.frames().filter((f) => f !== page.mainFrame() && f.url().startsWith('file:')).length;
   const fileFramesBefore = fileFrames();
@@ -3280,8 +3297,6 @@ test('an HTML file opens as its page: scripts run, files beside it load, Ctrl+E 
   await sleep(1500);
   assert.equal(fileFrames(), fileFramesBefore, 'a page cannot load Notes into itself');
   assert.ok(pageFrame('notespage://'), 'the page stays where it was');
-  const kept = rendererErrors.slice(errorsBefore).filter((e) => !/Not allowed to load local resource|status of 404/.test(e));
-  rendererErrors.splice(errorsBefore, rendererErrors.length - errorsBefore, ...kept);
 });
 
 test('a web page shortcut shows a page served on this computer, says when nothing answers, and New web page adds one', { timeout: 60000 }, async () => {
@@ -3295,7 +3310,7 @@ test('a web page shortcut shows a page served on this computer, says when nothin
   let server = await serve(0);
   const port = server.address().port;
   try {
-    await page.keyboard.press('Control+p');
+    await page.keyboard.press('ControlOrMeta+p');
     await page.waitForSelector('#palette[open]');
     await page.keyboard.type('New web page');
     await waitForDom(() => [...document.querySelectorAll('#paletteList .palette-title')].some((t) => t.textContent.startsWith('New web page')));
@@ -3326,10 +3341,10 @@ test('a web page shortcut shows a page served on this computer, says when nothin
     await waitFor('served again', async () => (await servedText(port)) === 'Served', 8000);
 
     await page.click('#titleInput');
-    await page.keyboard.press('Control+e');
+    await page.keyboard.press('ControlOrMeta+e');
     await waitForDom(() => document.getElementById('pageHost').classList.contains('hidden'));
     await fillBody('[InternetShortcut]\r\nURL=https://example.com/\r\n');
-    await page.keyboard.press('Control+e');
+    await page.keyboard.press('ControlOrMeta+e');
     await waitForDom(() => !document.getElementById('pageNotice').classList.contains('hidden'));
     assert.match(await page.textContent('#pageNoticeText'), /opens example\.com, which is not on this computer/);
     assert.equal((await page.textContent('#pageNoticeBtn')).trim(), 'Open in browser');
