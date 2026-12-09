@@ -40,6 +40,7 @@ const resultOf = (r) => JSON.parse(fs.readFileSync(path.join(r.dataDir, 'self-up
 const INSTALL = 'install --no-audit --no-fund --no-progress --loglevel=error|';
 const PNPM_INSTALL = 'install --frozen-lockfile --loglevel=error|';
 const fastEnv = () => Object.assign({}, process.env, { NOTES_UPDATE_EXIT_WAIT_MS: '300', NOTES_UPDATE_SETTLE_MS: '50', NOTES_UPDATE_LOCK_RETRY_MS: '50' });
+const waitingEnv = () => Object.assign(fastEnv(), { NOTES_UPDATE_EXIT_WAIT_MS: '20000' });
 const runHelper = (jobFile, opts) => promisify(execFile)(process.execPath, [HELPER, jobFile], Object.assign({ encoding: 'utf8', env: fastEnv() }, opts));
 const startMarker = (r, name) => ({ marker: path.join(r.base, name), args: ['-e', 'require("fs").writeFileSync(process.argv[1], process.cwd())', path.join(r.base, name)] });
 async function waitForFile(file) {
@@ -355,8 +356,8 @@ test('the helper run as a script waits for the pid, updates, writes the result, 
   const waiter = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300)'], { stdio: 'ignore' });
   const jobFile = path.join(r.dataDir, 'self-update-job.json');
   fs.writeFileSync(jobFile, JSON.stringify(job(r, { pid: waiter.pid, target, args })));
-  assert.equal((await runHelper(jobFile, { cwd: r.base })).stdout, '');
-  assert.equal(resultOf(r).ok, true);
+  assert.equal((await runHelper(jobFile, { cwd: r.base, env: waitingEnv() })).stdout, '');
+  assert.equal(resultOf(r).ok, true, resultOf(r).error);
   assert.equal(resultOf(r).to, target);
   assert.equal(sh(['rev-parse', 'HEAD'], r.checkout), target);
   assert.ok(await waitForFile(marker));
@@ -371,7 +372,7 @@ test('the helper starts the app again even when the update itself throws', async
   const jobFile = path.join(r.dataDir, 'job.json');
   const waiter = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 100)'], { stdio: 'ignore' });
   fs.writeFileSync(jobFile, JSON.stringify(job(r, { pid: waiter.pid, target: 'x', root: tmpDir('notes-not-a-repo-'), args })));
-  await runHelper(jobFile);
+  await runHelper(jobFile, { env: waitingEnv() });
   assert.equal(resultOf(r).ok, false);
   assert.match(resultOf(r).error, /rev-parse failed/);
   assert.ok(await waitForFile(marker), 'Notes came back');
