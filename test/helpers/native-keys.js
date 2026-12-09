@@ -80,9 +80,9 @@ async function markPage(page) {
 async function observe(app, page) {
   await sleep(SETTLE_MS);
   await page.waitForSelector('#app');
-  const win = await app.evaluate(({ BrowserWindow }) => {
+  const win = await app.evaluate(({ BrowserWindow, clipboard }) => {
     const w = BrowserWindow.getAllWindows()[0];
-    return { visible: w.isVisible(), minimized: w.isMinimized() };
+    return { visible: w.isVisible(), minimized: w.isMinimized(), clipboard: clipboard.readText() };
   });
   const dom = await page.evaluate(() => ({
     reloaded: window.__notesKeysMarker !== true,
@@ -90,6 +90,7 @@ async function observe(app, page) {
     tabs: document.querySelectorAll('#tabList .tab').length,
     replaceOpen: !document.getElementById('replaceRow').classList.contains('hidden'),
     settingsOpen: document.getElementById('settingsDialog').open,
+    searchText: document.getElementById('searchInput').value,
   }));
   return Object.assign(win, dom);
 }
@@ -113,6 +114,16 @@ async function openSettings(page) {
 
 async function closeDialogs(page) {
   await page.evaluate(() => { document.querySelectorAll('dialog[open]').forEach((d) => d.close()); });
+}
+
+async function typeInSearchBox(ctx, text, clipboardText) {
+  await ctx.page.fill('#searchInput', text);
+  await ctx.page.focus('#searchInput');
+  await ctx.app.evaluate(({ clipboard }, t) => clipboard.writeText(t), clipboardText);
+}
+
+async function clearSearchBox(ctx) {
+  await ctx.page.fill('#searchInput', '');
 }
 
 async function closeFindBar(page) {
@@ -170,6 +181,27 @@ const CASES = [
     key: 'w',
     check: (obs, before) => stays(obs).concat(obs.tabs < before.tabs ? [] : ['the tab stayed open (' + before.tabs + ' -> ' + obs.tabs + ')']),
   },
+  {
+    name: 'select all and copy still work in a text box',
+    setup: (ctx) => typeInSearchBox(ctx, 'copy me', ''),
+    keys: ['a', 'c'],
+    check: (obs) => stays(obs).concat(obs.clipboard === 'copy me' ? [] : ['the clipboard holds ' + JSON.stringify(obs.clipboard)]),
+    cleanup: clearSearchBox,
+  },
+  {
+    name: 'paste still works in a text box',
+    setup: (ctx) => typeInSearchBox(ctx, '', 'pasted text'),
+    keys: ['v'],
+    check: (obs) => stays(obs).concat(obs.searchText === 'pasted text' ? [] : ['the box holds ' + JSON.stringify(obs.searchText)]),
+    cleanup: clearSearchBox,
+  },
+  {
+    name: 'undo still works in a text box',
+    setup: (ctx) => typeInSearchBox(ctx, '', 'undo me'),
+    keys: ['v', 'z'],
+    check: (obs) => stays(obs).concat(obs.searchText === '' ? [] : ['the box holds ' + JSON.stringify(obs.searchText)]),
+    cleanup: clearSearchBox,
+  },
 ];
 
 async function runCase(ctx, c) {
@@ -177,10 +209,11 @@ async function runCase(ctx, c) {
   await focusMainWindow(ctx.app);
   await markPage(ctx.page);
   const before = await observe(ctx.app, ctx.page);
-  pressNative(ctx.pid, c.key, c.mods || {});
+  const keys = c.keys || [c.key];
+  for (const key of keys) pressNative(ctx.pid, key, c.mods || {});
   const after = await observe(ctx.app, ctx.page);
   const failures = c.check(after, before);
-  if (!after.reloaded && !after.seen.includes(c.key)) failures.push('the page never saw the key, so the keystroke did not arrive');
+  if (!after.reloaded && !keys.every((k) => after.seen.includes(k))) failures.push('the page never saw the key, so the keystroke did not arrive');
   if (c.cleanup) await c.cleanup(ctx).catch(() => {});
   return { failures, before, after };
 }

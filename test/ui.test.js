@@ -1262,7 +1262,7 @@ test('bot: runs Claude Code in the notes folder, streams output, and its edits c
   await waitForDom(() => document.getElementById('botPanel').classList.contains('hidden'));
 });
 
-test('stickies: a note becomes a desktop window; edits flow both ways; colour and removal persist', { timeout: 60000 }, async () => {
+test('stickies: a note becomes a desktop window; edits flow both ways; Esc and Ctrl+W close it but keep it; colour and removal persist', { timeout: 60000 }, async () => {
   await clickRow("Gamma (copy)");
   await waitForDom(() => document.getElementById('titleInput').value === 'Gamma (copy)');
   await useSourceMode(true);
@@ -1309,7 +1309,15 @@ test('stickies: a note becomes a desktop window; edits flow both ways; colour an
   await sticky2.waitForSelector('#stickyEditor .rich-editor-content', { timeout: 15000 });
   await waitFor('same tint on reopen', () => sticky2.evaluate(() => document.documentElement.dataset.color === 'sky'));
 
-  await sticky2.click('#stickyCloseBtn');
+  await sticky2.keyboard.press('ControlOrMeta+w');
+  await waitFor('closed by Ctrl+W', () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length).then((n) => n === 1));
+  assert.ok(findNote('Gamma (copy)').sticky, 'still a sticky after Ctrl+W');
+  const reopened = app.waitForEvent('window', { timeout: 15000 });
+  await page.evaluate((id) => window.notesApi.stickies.open(id), findNote('Gamma (copy)').id);
+  const stickyAfterW = await reopened;
+  await stickyAfterW.waitForSelector('#stickyEditor .rich-editor-content', { timeout: 15000 });
+
+  await stickyAfterW.click('#stickyCloseBtn');
   await waitFor('removed', () => !findNote('Gamma (copy)').sticky);
   await waitFor('window closed', () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length).then((n) => n === 1));
   await waitForDom(() => !document.getElementById('stickyBtn').classList.contains('is-on'));
