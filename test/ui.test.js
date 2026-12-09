@@ -87,6 +87,8 @@ test.before(async () => {
   page.on('console', (m) => { if (m.type() === 'error') rendererErrors.push(duringTest(m.text())); });
   page.on('pageerror', (e) => rendererErrors.push(duringTest('pageerror: ' + e.message)));
   await page.waitForSelector('#app');
+  const size = await app.evaluate(({ BrowserWindow, screen }) => { const w = BrowserWindow.getAllWindows()[0]; w.setSize(1100, 720); return { window: w.getBounds(), workArea: screen.getPrimaryDisplay().workArea }; });
+  assert.deepEqual([size.window.width, size.window.height], [1100, 720], 'every test sees the default window, whatever the screen: ' + JSON.stringify(size));
   await page.evaluate(() => { window.confirm = () => true; });
   await app.evaluate(({ shell }) => {
     global.__shell = { opened: [], shown: [], external: [] };
