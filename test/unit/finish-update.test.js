@@ -16,7 +16,7 @@ const repos = () => makeRepos('notes-finishupdate-');
 function fakeTool(dir, name, { fail } = {}) {
   const log = path.join(dir, name + '-calls.txt');
   const script = path.join(dir, name + '.js');
-  fs.writeFileSync(script, 'require("fs").appendFileSync(' + JSON.stringify(log) + ', process.argv.slice(2).join(" ") + "|" + (process.env.NODE_ENV || "") + "\\n"); if (' + (fail ? 'true' : 'false') + ') { console.error("' + name + ' ERR! boom"); process.exit(1); }');
+  fs.writeFileSync(script, 'require("fs").appendFileSync(' + JSON.stringify(log) + ', process.argv.slice(2).join(" ") + "|" + (process.env.NODE_ENV || "") + "\\n"); if (' + (fail ? 'true' : 'false') + ') { console.error("' + name + ' ERR! boom"); process.exitCode = 1; }');
   return { tool: { file: process.execPath, args: [script] }, calls: () => { try { return fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean); } catch (_) { return []; } } };
 }
 function fakeElectron(root, exe, { fail } = {}) {
@@ -26,7 +26,7 @@ function fakeElectron(root, exe, { fail } = {}) {
   const calls = path.join(root, 'electron-installs.txt');
   const body = 'require("fs").appendFileSync(' + JSON.stringify(calls) + ', "x");';
   fs.writeFileSync(path.join(dir, 'install.js'), body + (fail
-    ? 'console.error("electron download failed"); process.exit(1);'
+    ? 'console.error("electron download failed"); process.exitCode = 1;'
     : 'require("fs").mkdirSync(require("path").dirname(' + JSON.stringify(exe) + '), { recursive: true }); require("fs").writeFileSync(' + JSON.stringify(exe) + ', "MZ");'));
   return { downloads: () => { try { return fs.readFileSync(calls, 'utf8').length; } catch (_) { return 0; } } };
 }
@@ -408,7 +408,7 @@ function lockedOnce(dir, name) {
     'const fs = require("fs");',
     'const n = fs.existsSync(' + JSON.stringify(count) + ') ? Number(fs.readFileSync(' + JSON.stringify(count) + ', "utf8")) : 0;',
     'fs.writeFileSync(' + JSON.stringify(count) + ', String(n + 1));',
-    'if (n === 0) { console.error("failed to remove existing directory node_modules/electron prior to swap: Access is denied. (os error 5)"); process.exit(1); }',
+    'if (n === 0) { console.error("failed to remove existing directory node_modules/electron prior to swap: Access is denied. (os error 5)"); process.exitCode = 1; }',
   ].join('\n'));
   return { tool: { file: process.execPath, args: [script] }, calls: () => { try { return Number(fs.readFileSync(count, 'utf8')); } catch (_) { return 0; } } };
 }

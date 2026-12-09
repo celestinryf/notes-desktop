@@ -30,8 +30,8 @@ function mergeMacFeeds(primary, ...others) {
 
 if (require.main === module) {
   const [out, ...inputs] = process.argv.slice(2);
-  if (!out || inputs.length < 2) { console.error('usage: merge-mac-feeds.js <out.yml> <primary.yml> <other.yml>...'); process.exit(2); }
-  fs.writeFileSync(out, mergeMacFeeds(...inputs.map((f) => fs.readFileSync(f, 'utf8'))));
+  if (!out || inputs.length < 2) { console.error('usage: merge-mac-feeds.js <out.yml> <primary.yml> <other.yml>...'); process.exitCode = 2; }
+  else fs.writeFileSync(out, mergeMacFeeds(...inputs.map((f) => fs.readFileSync(f, 'utf8'))));
 }
 
 module.exports = { mergeMacFeeds };

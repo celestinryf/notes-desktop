@@ -205,7 +205,7 @@ async function update(job, log) {
 
 async function main() {
   const jobFile = process.argv[2];
-  if (!jobFile) { console.error('usage: finish-update.js <job.json>'); process.exit(2); }
+  if (!jobFile) { console.error('usage: finish-update.js <job.json>'); process.exitCode = 2; return; }
   const log = makeLog(path.dirname(jobFile));
   let job;
   try { job = readJob(jobFile); } catch (err) { log('bad job file: ' + err.message); throw err; }
@@ -232,7 +232,7 @@ async function main() {
 }
 
 if (require.main === module) {
-  main().catch((err) => { console.error(err); process.exit(1); });
+  main().catch((err) => { console.error(err); process.exitCode = 1; });
 }
 
 module.exports = { update, waitForExit, waitForIdle, processesUnder, readJob, installEnv };
