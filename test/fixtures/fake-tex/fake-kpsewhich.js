@@ -1,3 +1,3 @@
 'use strict';
-if (process.argv[2] !== 'article.cls') process.exit(1);
-process.stdout.write('C:/fake-tex/texmf/tex/latex/base/article.cls\n');
+if (process.argv[2] === 'article.cls') process.stdout.write('C:/fake-tex/texmf/tex/latex/base/article.cls\n');
+else process.exitCode = 1;

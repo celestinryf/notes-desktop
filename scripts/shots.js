@@ -4,6 +4,7 @@ const os = require('os');
 const path = require('path');
 const { _electron: electron } = require('playwright-core');
 const { tmpDir } = require('../test/helpers/tmp');
+const { quitApp } = require('../test/helpers/quit-app');
 const { execFileSync } = require('child_process');
 const http = require('http');
 
@@ -591,10 +592,7 @@ async function shoot(theme, name, opts) {
     }
     return file;
   } finally {
-    const proc = app.process();
-    const gone = new Promise((resolve) => { if (proc.exitCode !== null) resolve(); else proc.once('exit', resolve); });
-    await app.evaluate(({ app: a }) => a.exit(0)).catch(() => {});
-    await Promise.race([gone, sleep(10000)]);
+    await quitApp(app);
     if (refusing) await refusing.close();
     try { fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (_) {  }
   }
@@ -635,7 +633,7 @@ async function main() {
 }
 
 if (require.main === module) {
-  main().catch((err) => { console.error(err.message || err); process.exit(1); });
+  main().catch((err) => { console.error(err.message || err); process.exitCode = 1; });
 }
 
 module.exports = { parseArgs, seed, SCENES };

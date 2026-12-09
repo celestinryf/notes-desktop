@@ -2,6 +2,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { _electron: electron } = require('playwright-core');
+const { quitApp } = require('../helpers/quit-app');
 
 const ROOT = process.cwd();
 const HERE = __dirname;
@@ -74,11 +75,10 @@ async function main() {
     ok('leaving the saved workbook asked nothing', confirms === 0);
     ok('plain note shown', await page.evaluate(() => document.getElementById('gridcraftFrame').classList.contains('hidden')));
   } finally {
-    await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
-    await sleep(500);
+    await quitApp(app);
     try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch (_) {  }
   }
   console.log(results.join('\n'));
-  if (errors.length) { console.log('ERRORS:\n' + errors.join('\n')); process.exit(1); }
+  if (errors.length) { console.log('ERRORS:\n' + errors.join('\n')); process.exitCode = 1; }
 }
-main().catch((e) => { console.error(e); process.exit(1); });
+main().catch((e) => { console.error(e); process.exitCode = 1; });

@@ -44,8 +44,8 @@ function sha256Of(file) {
 
 if (require.main === module) {
   const [version, armZip, intelZip] = process.argv.slice(2);
-  if (!version || !armZip || !intelZip) { console.error('usage: make-cask.js <version> <arm64.zip> <x64.zip>'); process.exit(2); }
-  process.stdout.write(caskText({ version, arm: sha256Of(armZip), intel: sha256Of(intelZip) }));
+  if (!version || !armZip || !intelZip) { console.error('usage: make-cask.js <version> <arm64.zip> <x64.zip>'); process.exitCode = 2; }
+  else process.stdout.write(caskText({ version, arm: sha256Of(armZip), intel: sha256Of(intelZip) }));
 }
 
 module.exports = { caskText, sha256Of };

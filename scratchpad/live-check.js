@@ -4,6 +4,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 const { _electron: electron } = require('playwright-core');
+const { quitApp } = require('../test/helpers/quit-app');
 
 const ROOT = path.resolve(__dirname, '..');
 const ELECTRON_PATH = require('electron');
@@ -139,9 +140,9 @@ async function main() {
 }
 
 main().catch((err) => { record('live run aborted', false, String(err && err.stack || err).slice(0, 400)); }).finally(async () => {
-  try { if (app) await app.evaluate(({ app }) => { app.exit(0); }); } catch (_) {  }
+  if (app) await quitApp(app);
   log('repo kept (token lacks delete_repo): https://github.com/' + owner + '/' + REPO);
   log('data dir', dataDir, 'vault', vaultParent, 'shots', shots);
   console.log(JSON.stringify(results, null, 2));
-  process.exit(results.every((r) => r.ok) ? 0 : 1);
+  process.exitCode = results.every((r) => r.ok) ? 0 : 1;
 });

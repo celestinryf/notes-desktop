@@ -107,4 +107,4 @@ async function main() {
   console.log('wrote THIRD_PARTY_NOTICES.txt: ' + packages.length + ' packages in ' + groups.size + ' licence texts, plus git');
 }
 
-main().catch((err) => { console.error(err); process.exit(1); });
+main().catch((err) => { console.error(err); process.exitCode = 1; });

@@ -11,6 +11,7 @@ const ELECTRON = require('electron');
 const HOTKEY = 'Control+Alt+Shift+F9';
 const SENDKEYS_HOTKEY = '^%+{F9}';
 const { tmpDir } = require('./helpers/tmp');
+const { quitApp } = require('./helpers/quit-app');
 const { readLibrary } = require('../src/store.mts');
 const dataDir = tmpDir('notes-e2e-');
 const shotDir = process.env.NOTES_E2E_SHOTS || dataDir;
@@ -115,11 +116,9 @@ async function main() {
     console.error('[e2e] FAIL:', err.message);
     try { await page.screenshot({ path: path.join(shotDir, 'e2e-failure.png') }); } catch (_) {  }
   } finally {
-    try { await app.evaluate(({ app: a }) => setTimeout(() => a.exit(0), 50)); } catch (_) {  }
-    await sleep(500);
-    try { await app.close(); } catch (_) {  }
+    await quitApp(app);
   }
-  process.exit(exitCode);
+  process.exitCode = exitCode;
 }
 
 main();
