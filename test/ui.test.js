@@ -39,14 +39,14 @@ const DOC_START = MAC ? 'Meta+ArrowUp' : 'Control+Home';
 const DOC_END = MAC ? 'Meta+ArrowDown' : 'Control+End';
 const historyAt = (rev, file) => { try { return require('child_process').execFileSync('git', ['-C', path.join(dataDir, 'history'), 'show', rev + ':' + file], HIDDEN_TEXT); } catch (_) { return ''; } };
 
-async function waitFor(label, fn, timeout = 6000) {
+async function waitFor(label, fn, timeout = 6000, seen) {
   const start = Date.now();
   while (Date.now() - start < timeout) {
     const v = await fn();
     if (v) return v;
     await sleep(100);
   }
-  throw new Error('Timed out: ' + label);
+  throw new Error('Timed out: ' + label + (seen ? ', saw ' + JSON.stringify(await seen()) : ''));
 }
 
 let app, page, ALL_HINTS, HINT;
@@ -672,7 +672,7 @@ test('formulas: $ and $$ render with KaTeX, a click or Enter edits them in a pop
   assert.equal(await page.inputValue('#mathSource'), '');
   await page.keyboard.type('\\pi r^2');
   await page.keyboard.press('Enter');
-  await waitFor('the inserted formula saved', () => findNote('Formulas').body.startsWith('# Formulas\n\nArea $\\pi r^2$\n\nEnergy'));
+  await waitFor('the inserted formula saved', () => findNote('Formulas').body.startsWith('# Formulas\n\nArea $\\pi r^2$\n\nEnergy'), 6000, () => findNote('Formulas').body.slice(0, 80));
 
   await page.keyboard.press('Enter');
   await page.keyboard.type('/formula');
@@ -3285,7 +3285,7 @@ test('an HTML file opens as its page: scripts run, files beside it load, Ctrl+E 
   await waitFor('the page shows the saved edit', async () => (await headingIn('notespage://')) === 'Edited', 8000);
 
   fs.writeFileSync(file, pageHtml('Outside'));
-  await waitFor('the page follows a change on disk', async () => (await headingIn('notespage://')) === 'Outside', 15000);
+  await waitFor('the page follows a change on disk', async () => (await headingIn('notespage://')) === 'Outside', 15000, async () => ({ heading: await headingIn('notespage://'), hidden: await page.evaluate(() => document.hidden), saved: findNote('board.html').fileMtime, disk: fs.statSync(file).mtimeMs, bodyHasOutside: findNote('board.html').body.includes('Outside') }));
 
   const fileFrames = () => page.frames().filter((f) => f !== page.mainFrame() && f.url().startsWith('file:')).length;
   const fileFramesBefore = fileFrames();
