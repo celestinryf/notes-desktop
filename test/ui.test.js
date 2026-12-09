@@ -10,6 +10,7 @@ const { _electron: electron } = require('playwright-core');
 const ROOT = path.resolve(__dirname, '..');
 const ELECTRON_PATH = require('electron');
 const { tmpDir } = require('./helpers/tmp');
+const { quitApp } = require('./helpers/quit-app');
 const { readLibrary } = require('../src/store.mts');
 const { deriveTitle } = require('../src/shared/helpers.mts');
 const dataDir = tmpDir('notes-ui-');
@@ -130,12 +131,9 @@ async function useSourceMode(on) {
 }
 
 test.after(async () => {
-  if (app) {
-    await app.evaluate(({ app: a }) => setTimeout(() => a.exit(0), 50)).catch(() => {});
-    await Promise.race([app.waitForEvent('close'), sleep(5000)]).catch(() => {});
-    await app.close().catch(() => {});
-  }
+  const stuck = app ? await quitApp(app) : false;
   try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch (_) {  }
+  assert.equal(stuck, false, 'Notes quits by itself; it had to be killed');
 });
 
 const guestFrame = () => page.frames().find((f) => /pane=right/.test(f.url()));
@@ -664,6 +662,7 @@ test('formulas: $ and $$ render with KaTeX, a click or Enter edits them in a pop
   await waitFor('one undo puts the formula back', () => findNote('Formulas').body === md);
 
   await page.click('#richEditor h1');
+  await waitFor('the caret in the heading', () => page.evaluate(() => !!getSelection().anchorNode?.parentElement?.closest('#richEditor h1')), 6000, () => page.evaluate(() => ({ at: getSelection().anchorNode?.parentElement?.outerHTML.slice(0, 80), focus: document.activeElement?.id, mathOpen: !document.getElementById('mathEditor').classList.contains('hidden') })));
   await page.keyboard.press('End');
   await page.keyboard.press('Enter');
   await page.keyboard.type('Area ');
@@ -2131,7 +2130,7 @@ test('speech: read aloud speaks the note and stops; dictation hands off to Windo
   if (options.length > 1) await waitFor('voice persisted', () => readNotes().settings.ttsVoice === options[1]);
 
   const res = await page.evaluate(() => window.notesApi.app.dictate());
-  assert.deepEqual(res, { ok: true, method: 'windows-dictation', dryRun: true });
+  assert.deepEqual(res, process.platform === 'win32' ? { ok: true, method: 'windows-dictation', dryRun: true } : { ok: false, error: 'Dictation is only wired up for Windows here.' });
 });
 
 test('writing column: alignment and width settings move and size the block', async () => {
@@ -3285,7 +3284,7 @@ test('an HTML file opens as its page: scripts run, files beside it load, Ctrl+E 
   await waitFor('the page shows the saved edit', async () => (await headingIn('notespage://')) === 'Edited', 8000);
 
   fs.writeFileSync(file, pageHtml('Outside'));
-  await waitFor('the page follows a change on disk', async () => (await headingIn('notespage://')) === 'Outside', 15000, async () => ({ heading: await headingIn('notespage://'), hidden: await page.evaluate(() => document.hidden), saved: findNote('board.html').fileMtime, disk: fs.statSync(file).mtimeMs, bodyHasOutside: findNote('board.html').body.includes('Outside') }));
+  await waitFor('the page follows a change on disk', async () => (await headingIn('notespage://')) === 'Outside', 15000, async () => ({ heading: await headingIn('notespage://'), hidden: await page.evaluate(() => document.hidden), frames: page.frames().map((f) => f.url()), src: await page.getAttribute('#pageView', 'src'), notice: await page.evaluate(() => !document.getElementById('pageNotice').classList.contains('hidden') && document.getElementById('pageNotice').textContent), saved: findNote('board.html').fileMtime, disk: fs.statSync(file).mtimeMs, bodyHasOutside: findNote('board.html').body.includes('Outside') }));
 
   const fileFrames = () => page.frames().filter((f) => f !== page.mainFrame() && f.url().startsWith('file:')).length;
   const fileFramesBefore = fileFrames();

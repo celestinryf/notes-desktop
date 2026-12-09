@@ -8,8 +8,10 @@ async function quitApp(app, waitMs = 10000) {
   let timer;
   await Promise.race([gone, new Promise((resolve) => { timer = setTimeout(resolve, waitMs); })]);
   clearTimeout(timer);
-  if (running()) proc.kill();
+  const stuck = running();
+  if (stuck) proc.kill();
   await gone;
+  return stuck;
 }
 
 module.exports = { quitApp };
