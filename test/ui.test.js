@@ -3247,8 +3247,12 @@ const pageHtml = (heading) => '<!doctype html><html><head><title>Board</title></
   + '</script></body></html>';
 const headingIn = async (prefix) => { const f = pageFrame(prefix); return f ? f.evaluate(() => (document.getElementById('h') || {}).textContent).catch(() => '') : ''; };
 
-test('an HTML file opens as its page: scripts run, files beside it load, Ctrl+E edits the HTML, and the page follows saves and changes on disk', { timeout: 60000 }, async () => {
+test('an HTML file opens as its page: scripts run, files beside it load, Ctrl+E edits the HTML, and the page follows saves and changes on disk', { timeout: 60000 }, async (t) => {
   const errorsBefore = rendererErrors.length;
+  t.after(() => {
+    const kept = rendererErrors.slice(errorsBefore).filter((e) => !/Not allowed to load local resource|status of 404/.test(e));
+    rendererErrors.splice(errorsBefore, rendererErrors.length - errorsBefore, ...kept);
+  });
   const dir = tmpDir('notes-ui-page-');
   fs.mkdirSync(path.join(dir, 'data'));
   fs.writeFileSync(path.join(dir, 'data', 'items.json'), JSON.stringify({ items: ['alpha', 'beta'] }));
@@ -3290,8 +3294,6 @@ test('an HTML file opens as its page: scripts run, files beside it load, Ctrl+E 
   await sleep(1500);
   assert.equal(fileFrames(), fileFramesBefore, 'a page cannot load Notes into itself');
   assert.ok(pageFrame('notespage://'), 'the page stays where it was');
-  const kept = rendererErrors.slice(errorsBefore).filter((e) => !/Not allowed to load local resource|status of 404/.test(e));
-  rendererErrors.splice(errorsBefore, rendererErrors.length - errorsBefore, ...kept);
 });
 
 test('a web page shortcut shows a page served on this computer, says when nothing answers, and New web page adds one', { timeout: 60000 }, async () => {
