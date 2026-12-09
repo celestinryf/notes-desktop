@@ -9,7 +9,7 @@ async function quitApp(app, waitMs = 10000) {
   await Promise.race([gone, new Promise((resolve) => { timer = setTimeout(resolve, waitMs); })]);
   clearTimeout(timer);
   const stuck = running();
-  if (stuck) proc.kill();
+  if (stuck) proc.kill('SIGKILL');
   await gone;
   return stuck;
 }
