@@ -135,6 +135,7 @@ test.after(async () => {
   assert.equal(stuck, false, 'Notes quits by itself; it had to be killed');
 });
 
+const evaluateOnceLoaded = (frame, fn) => frame.evaluate(fn).catch((err) => { if (/Execution context was destroyed/.test(String(err && err.message))) return false; throw err; });
 const guestFrame = () => page.frames().find((f) => /pane=right/.test(f.url()));
 async function closeSplitIfOpen() {
   if (!(await page.$('#panePeer'))) return;
@@ -3279,7 +3280,7 @@ test('an HTML file opens as its page: scripts run, files beside it load, Ctrl+E 
   assert.equal(await page.$eval('#richEditor', (n) => n.classList.contains('hidden')), true, 'no Markdown editor over the page');
   assert.equal((await page.textContent('#sourceBtn')).trim(), 'Source');
   const frame = await waitFor('the page frame', () => pageFrame('notespage://'), 8000);
-  await waitFor('the page script ran and read data/items.json', () => frame.evaluate(() => document.body.dataset.ready === '1'), 8000);
+  await waitFor('the page script ran and read data/items.json', () => evaluateOnceLoaded(frame, () => document.body.dataset.ready === '1'), 8000);
   assert.deepEqual(await frame.evaluate(() => [...document.querySelectorAll('#list li')].map((li) => li.textContent)), ['alpha', 'beta']);
   assert.equal(await frame.evaluate(() => document.body.dataset.storage), 'v', 'the page keeps its own storage');
   assert.equal(await frame.evaluate(() => document.body.dataset.api), 'undefined/blocked', 'the page cannot reach Notes');

@@ -80,9 +80,9 @@ async function markPage(page) {
 async function observe(app, page) {
   await sleep(SETTLE_MS);
   await page.waitForSelector('#app');
-  const win = await app.evaluate(({ BrowserWindow, clipboard }) => {
+  const win = await app.evaluate(async ({ BrowserWindow, clipboard }) => {
     const w = BrowserWindow.getAllWindows()[0];
-    return { visible: w.isVisible(), minimized: w.isMinimized(), clipboard: clipboard.readText() };
+    return { visible: w.isVisible(), minimized: w.isMinimized(), clipboard: await clipboard.readText() };
   });
   const dom = await page.evaluate(() => ({
     reloaded: window.__notesKeysMarker !== true,
