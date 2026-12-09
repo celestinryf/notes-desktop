@@ -663,9 +663,12 @@ test('formulas: $ and $$ render with KaTeX, a click or Enter edits them in a pop
 
   await page.click('#richEditor h1');
   await waitFor('the caret in the heading', () => page.evaluate(() => !!getSelection().anchorNode?.parentElement?.closest('#richEditor h1')), 6000, () => page.evaluate(() => ({ at: getSelection().anchorNode?.parentElement?.outerHTML.slice(0, 80), focus: document.activeElement?.id, mathOpen: !document.getElementById('mathEditor').classList.contains('hidden') })));
+  await sleep(100);
+  await waitFor('the caret still in the heading', () => page.evaluate(() => !!getSelection().anchorNode?.parentElement?.closest('#richEditor h1')), 6000, () => page.evaluate(() => ({ at: getSelection().anchorNode?.parentElement?.outerHTML.slice(0, 80), focus: document.activeElement?.className })));
   await page.keyboard.press('End');
   await page.keyboard.press('Enter');
   await page.keyboard.type('Area ');
+  await waitFor('a new paragraph under the heading', () => page.evaluate(() => (document.querySelector('#richEditor h1 + p')?.textContent || '').startsWith('Area')), 6000, () => page.evaluate(() => document.querySelector('#richEditor .rich-editor-content')?.innerHTML.slice(0, 300)));
   await page.keyboard.press('ControlOrMeta+Shift+E');
   await page.waitForSelector('#mathEditor:not(.hidden)');
   assert.equal(await page.inputValue('#mathSource'), '');
@@ -885,12 +888,12 @@ test('editor help: LaTeX suggests citations and labels, closes \\begin on Enter,
   assert.equal(await lineText(5), '  \\item one');
   assert.equal(await lineText(6), '\\end{itemize}');
 
-  await page.keyboard.press('ControlOrMeta+Alt+BracketLeft');
+  await page.keyboard.press('Control+Alt+BracketLeft');
   await waitForDom(() => document.querySelectorAll('#codeHost .fold-placeholder').length === 2);
   await page.click('#codeHost .fold-placeholder >> nth=0');
   await waitForDom(() => document.querySelectorAll('#codeHost .fold-placeholder').length === 1);
   await page.click('#codeHost .cm-line >> nth=0');
-  await page.keyboard.press('ControlOrMeta+Alt+BracketRight');
+  await page.keyboard.press('Control+Alt+BracketRight');
   await waitForDom(() => !document.querySelector('#codeHost .fold-placeholder'));
 
   await page.click('#codeHost .cm-line >> nth=8');
@@ -1626,6 +1629,7 @@ test('locking: a password locks the note, the file holds no plaintext, wrong pas
   assert.equal(await page.inputValue('#bodyInput'), 'the launch code is 9999-pelican');
   await page.evaluate(() => window.notesApi.app.hide());
   await waitFor('hidden', () => app.evaluate(({ BrowserWindow }) => !BrowserWindow.getAllWindows()[0].isVisible()));
+  await waitForDom(() => !document.getElementById('lockScreen').classList.contains('hidden'));
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].showInactive());
   await page.waitForSelector('#lockScreen:not(.hidden)', { timeout: 8000 });
   assert.equal(await page.inputValue('#bodyInput'), '', 'plaintext cleared from the editor');
@@ -1929,7 +1933,7 @@ test('attachments and voice memos: files are copied in and linked; links open th
   await waitFor('link in note', () => /\[📎 budget\.csv\]\(attachment:\/\/budget\.csv\)/.test(findNote('Gamma (copy)').body));
   await useSourceMode(false);
   await page.waitForSelector('.rich-editor-content a[href^="attachment://"]');
-  await page.click('.rich-editor-content a[href^="attachment://"]', { modifiers: ['Control'] });
+  await page.click('.rich-editor-content a[href^="attachment://"]', { modifiers: ['ControlOrMeta'] });
   await waitFor('opened', () => shellCalls().then((s) => s.opened.length === 1 && /attachments[\\/]budget\.csv$/.test(s.opened[0])));
   assert.match(String(await page.evaluate(() => window.notesApi.attachments.open('attachment://..%2F..%2Fnotes.json'))), /Not an attachment|not found/);
   fs.writeFileSync(path.join(dataDir, 'attachments', 'evil.bat'), '@echo off');
@@ -1977,7 +1981,7 @@ test('attachments and voice memos: files are copied in and linked; links open th
   await page.keyboard.press('Escape');
   await waitForDom(() => !document.getElementById('linkDialog').open);
   assert.equal(findNote('Gamma (copy)').body, '[see also](note://' + other.id + ')', 'closing without applying keeps the link');
-  await page.click('.rich-editor-content a[href^="note://"]', { modifiers: ['Control'] });
+  await page.click('.rich-editor-content a[href^="note://"]', { modifiers: ['ControlOrMeta'] });
   await waitForDom((id) => !!document.querySelector('.note-row.is-active[data-id="' + id + '"]'), other.id);
   await clickRow("Gamma (copy)");
   await waitForDom(() => document.getElementById('titleInput').value === 'Gamma (copy)');
@@ -3020,7 +3024,7 @@ test('wheel: over the tab strip it scrolls the tabs sideways and clicks still la
   try {
     await page.click('.nav-item[data-view="all"]');
     await clickRowById(ids[0]);
-    for (const id of ids.slice(1, 14)) { await revealRow({ id }); await page.click('.note-row[data-id="' + id + '"]', { modifiers: ['Control'] }); }
+    for (const id of ids.slice(1, 14)) { await revealRow({ id }); await page.click('.note-row[data-id="' + id + '"]', { modifiers: ['ControlOrMeta'] }); }
     await waitForDom(() => document.querySelectorAll('#tabList .tab').length >= 14);
     const strip = await page.evaluate(() => { const t = document.getElementById('tabList'); t.scrollLeft = 0; return { sw: t.scrollWidth, cw: t.clientWidth }; });
     assert.ok(strip.sw > strip.cw, 'the tabs overflow their strip: ' + JSON.stringify(strip));
@@ -3191,7 +3195,8 @@ test('the top band matches the window buttons and never runs under them or the o
     const peer = document.querySelector('.pane-peer');
     const peerLeft = peer && peer.offsetParent ? peer.getBoundingClientRect().left : null;
     const rights = [...document.querySelectorAll('.tab-bar button')].filter((b) => b.offsetParent && !b.closest('.tab')).map((b) => b.getBoundingClientRect().right);
-    return { captionLeft: innerWidth - probe.width, captionH: wco.height, barH: bar.height, limit: peerLeft ?? innerWidth - probe.width, right: Math.max(0, ...rights) };
+    const width = document.documentElement.getBoundingClientRect().width;
+    return { captionLeft: width - probe.width, captionH: wco.height, barH: bar.height, limit: peerLeft ?? width - probe.width, right: Math.max(0, ...rights) };
   };
   const guestRight = () => Math.max(0, ...[...document.querySelectorAll('.tab-bar button')].filter((b) => b.offsetParent && !b.closest('.tab')).map((b) => b.getBoundingClientRect().right));
   const setZoom = (level) => app.evaluate(({ BrowserWindow }, l) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(l), level);
