@@ -13,6 +13,7 @@ import { GitSync, LINKED_DIR } from './gitSync.mts';
 import { VaultPictures } from './vault-pictures.mts';
 import type { FileCommit } from './gitSync.mts';
 import * as windowInput from './window-input.mts';
+import { installAppMenu } from './app-menu.mts';
 import { VaultManager } from './vaults.mts';
 import { drawIconBitmap } from './icon.mts';
 import os from 'node:os';
@@ -1901,6 +1902,7 @@ function main() {
       session.defaultSession.setPermissionCheckHandler((_wc, permission, origin, details) => pages.permissionAllowed(permission, details.requestingUrl || origin || ''));
     });
     step('theme', applyTheme);
+    step('menu', () => installAppMenu(Menu, { platform: process.platform, appName: app.name, devTools: !app.isPackaged, hide: () => app.hide() }));
     step('window', createWindow);
     if (!win) step('window (defaults)', () => { store.setSettings({ window: null }); createWindow(); });
     step('tray', createTray);

@@ -60,6 +60,9 @@ jobs:
         shell: bash
         run: NODE_OPTIONS="--test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=$RUNNER_TEMP/ui.tap" pnpm test:ui 2>&1 | tee "$RUNNER_TEMP/ui.txt"
         timeout-minutes: 30
+      - name: Real keystrokes reach Notes, not the app menu
+        run: pnpm test:keys
+        timeout-minutes: 10
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

@@ -135,6 +135,7 @@ test.after(async () => {
   assert.equal(stuck, false, 'Notes quits by itself; it had to be killed');
 });
 
+const evaluateOnceLoaded = (frame, fn) => frame.evaluate(fn).catch((err) => { if (/Execution context was destroyed/.test(String(err && err.message))) return false; throw err; });
 const guestFrame = () => page.frames().find((f) => /pane=right/.test(f.url()));
 async function closeSplitIfOpen() {
   if (!(await page.$('#panePeer'))) return;
@@ -1262,7 +1263,7 @@ test('bot: runs Claude Code in the notes folder, streams output, and its edits c
   await waitForDom(() => document.getElementById('botPanel').classList.contains('hidden'));
 });
 
-test('stickies: a note becomes a desktop window; edits flow both ways; colour and removal persist', { timeout: 60000 }, async () => {
+test('stickies: a note becomes a desktop window; edits flow both ways; Esc and Ctrl+W close it but keep it; colour and removal persist', { timeout: 60000 }, async () => {
   await clickRow("Gamma (copy)");
   await waitForDom(() => document.getElementById('titleInput').value === 'Gamma (copy)');
   await useSourceMode(true);
@@ -1309,7 +1310,15 @@ test('stickies: a note becomes a desktop window; edits flow both ways; colour an
   await sticky2.waitForSelector('#stickyEditor .rich-editor-content', { timeout: 15000 });
   await waitFor('same tint on reopen', () => sticky2.evaluate(() => document.documentElement.dataset.color === 'sky'));
 
-  await sticky2.click('#stickyCloseBtn');
+  await sticky2.keyboard.press('ControlOrMeta+w').catch(() => {});
+  await waitFor('closed by Ctrl+W', () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length).then((n) => n === 1));
+  assert.ok(findNote('Gamma (copy)').sticky, 'still a sticky after Ctrl+W');
+  const reopened = app.waitForEvent('window', { timeout: 15000 });
+  await page.evaluate((id) => window.notesApi.stickies.open(id), findNote('Gamma (copy)').id);
+  const stickyAfterW = await reopened;
+  await stickyAfterW.waitForSelector('#stickyEditor .rich-editor-content', { timeout: 15000 });
+
+  await stickyAfterW.click('#stickyCloseBtn');
   await waitFor('removed', () => !findNote('Gamma (copy)').sticky);
   await waitFor('window closed', () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length).then((n) => n === 1));
   await waitForDom(() => !document.getElementById('stickyBtn').classList.contains('is-on'));
@@ -3271,7 +3280,7 @@ test('an HTML file opens as its page: scripts run, files beside it load, Ctrl+E 
   assert.equal(await page.$eval('#richEditor', (n) => n.classList.contains('hidden')), true, 'no Markdown editor over the page');
   assert.equal((await page.textContent('#sourceBtn')).trim(), 'Source');
   const frame = await waitFor('the page frame', () => pageFrame('notespage://'), 8000);
-  await waitFor('the page script ran and read data/items.json', () => frame.evaluate(() => document.body.dataset.ready === '1'), 8000);
+  await waitFor('the page script ran and read data/items.json', () => evaluateOnceLoaded(frame, () => document.body.dataset.ready === '1'), 8000);
   assert.deepEqual(await frame.evaluate(() => [...document.querySelectorAll('#list li')].map((li) => li.textContent)), ['alpha', 'beta']);
   assert.equal(await frame.evaluate(() => document.body.dataset.storage), 'v', 'the page keeps its own storage');
   assert.equal(await frame.evaluate(() => document.body.dataset.api), 'undefined/blocked', 'the page cannot reach Notes');

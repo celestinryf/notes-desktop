@@ -105,7 +105,8 @@ import { pageElement } from './page-element.ts';
     el.title.addEventListener('dblclick', () => api.stickies.openInNotes(id));
     el.closeBtn.addEventListener('click', async () => { await flush(); api.stickies.close(id, { forget: true }); });
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); flush().finally(() => api.stickies.close(id, { forget: false })); }
+      const closeKey = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'w';
+      if (e.key === 'Escape' || closeKey) { e.preventDefault(); flush().finally(() => api.stickies.close(id, { forget: false })); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); flush(); }
     });
     window.addEventListener('blur', () => { if (state.dirty) flush(); });
