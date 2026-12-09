@@ -12,6 +12,15 @@ const MAC = process.platform === 'darwin';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SETTLE_MS = 1500;
 
+async function waitUntil(label, check, timeoutMs = 5000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await check()) return;
+    await sleep(100);
+  }
+  throw new Error('Timed out: ' + label);
+}
+
 function sendKeysText(key, mods) {
   return (mods.shift ? '+' : '') + (mods.alt ? '%' : '') + '^' + key;
 }
@@ -124,7 +133,7 @@ async function pasteIntoSearchBox(ctx, text) {
   await typeInSearchBox(ctx, '', text);
   await focusMainWindow(ctx.app);
   pressNative(ctx.pid, 'v');
-  await ctx.page.waitForFunction((t) => document.getElementById('searchInput').value === t, text, { timeout: 5000 });
+  await waitUntil('the paste landed', async () => (await ctx.page.inputValue('#searchInput')) === text);
 }
 
 async function clearSearchBox(ctx) {
@@ -181,7 +190,7 @@ const CASES = [
     setup: async (ctx) => {
       await ensureNote(ctx.page);
       await ctx.page.keyboard.press('ControlOrMeta+t');
-      await ctx.page.waitForFunction(() => document.querySelectorAll('#tabList .tab').length >= 2);
+      await waitUntil('a second tab', async () => (await ctx.page.locator('#tabList .tab').count()) >= 2);
     },
     key: 'w',
     check: (obs, before) => stays(obs).concat(obs.tabs < before.tabs ? [] : ['the tab stayed open (' + before.tabs + ' -> ' + obs.tabs + ')']),
