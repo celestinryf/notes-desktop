@@ -56,11 +56,6 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Screen size
-        shell: bash
-        run: |
-          echo "const { app, screen } = require('electron'); app.whenReady().then(() => { console.log(JSON.stringify(screen.getAllDisplays().map((d) => [d.bounds, d.workArea, d.scaleFactor]))); app.quit(); });" > "$RUNNER_TEMP/screen.js"
-          "$(node -e "process.stdout.write(require('electron'))")" "$RUNNER_TEMP/screen.js"
       - name: UI suite
         shell: bash
         run: pnpm test:ui 2>&1 | tee "$RUNNER_TEMP/ui.txt"
