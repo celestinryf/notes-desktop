@@ -56,4 +56,3 @@ function installAppMenu(menu: MenuApi, o: AppMenuOptions) {
 }
 
 export { appMenuTemplate, installAppMenu };
-export type { AppMenuOptions };
