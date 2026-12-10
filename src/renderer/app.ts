@@ -38,7 +38,8 @@ import { createLocking } from './locking.ts';
 import { createAttachments } from './attachments.ts';
 import { createHistoryDialog } from './history-dialog.ts';
 import { createLibraryDialog, statusSentence } from './library-dialog.ts';
-import { hotkeyText, isDeleteKey, keyLetter, keyText, labelShortcuts, parseHotkey, primary, primaryInit } from './primary-key.ts';
+import { onWindows } from './platform.ts';
+import { hotkeyText, isDeleteKey, keyLetter, keyText, labelForPlatform, parseHotkey, primary, primaryInit } from './primary-key.ts';
 import { createWebPageDialog } from './web-page-dialog.ts';
 import { createGithubDialog } from './github-dialog.ts';
 import { createSpeech } from './speech.ts';
@@ -1971,7 +1972,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     if (bot.open) describeBotScope();
     el.pinBtn.classList.toggle('hidden', inTrash);
     el.deleteBtn.classList.toggle('hidden', inTrash);
-    setLabel(el.deleteBtn, trashLabel(note));
+    setLabel(el.deleteBtn, trashLabel(note, onWindows));
     el.lockBtn.classList.toggle('hidden', inTrash || ((!!note.filePath || !!note.vaultId) && !note.home));
     el.attachBtn.classList.toggle('hidden', inTrash || fileReadOnly);
     el.recordBtn.classList.toggle('hidden', inTrash || fileReadOnly);
@@ -2618,7 +2619,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     const after = await api.notes.trash(id);
     clearEditor();
     await refresh();
-    toast(trashedMessage(before, after, title), after ? { label: 'Undo', run: async () => { await api.notes.restore(id); await refresh({ keepEditor: true }); await selectNote(id); } } : undefined);
+    toast(trashedMessage(before, after, title, onWindows), after ? { label: 'Undo', run: async () => { await api.notes.restore(id); await refresh({ keepEditor: true }); await selectNote(id); } } : undefined);
   }
 
   async function restoreCurrent() {
@@ -3621,7 +3622,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
 
   async function init() {
     NotesIcons.hydrate(document);
-    labelShortcuts(document.body);
+    labelForPlatform(document.body);
     watchBand(shareCaption);
     const [settings, info] = await Promise.all([api.settings.get(), api.app.info()]);
     if (GUEST) document.body.classList.add('pane-guest');

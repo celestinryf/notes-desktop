@@ -25,11 +25,13 @@ function letterOf(e: LetterKey, mac: boolean) {
   return mac && e.altKey && /^Key[A-Z]$/.test(e.code) ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
 }
 
+const fileManagerName = (mac: boolean) => (mac ? 'Finder' : 'Explorer');
+
 function shortcutText(text: string, mac: boolean) {
   if (!mac) return text;
   const chords = Object.entries(MAC_CHORDS).reduce((out, [other, macChord]) => out.split(other).join(macChord), text);
   return chords.replace(/\bCtrl(?=[+ ])/g, 'Cmd').replace(/\bAlt(?=\+)/g, 'Option');
 }
 
-export { isMacPlatform, letterOf, primaryHeld, primaryModifiers, shortcutText };
+export { fileManagerName, isMacPlatform, letterOf, primaryHeld, primaryModifiers, shortcutText };
 export type { LetterKey, Modifiers };

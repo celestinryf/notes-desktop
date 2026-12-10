@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { isMacPlatform, letterOf, primaryHeld, primaryModifiers, shortcutText } = require('../../src/shared/primary-key.mts');
+const { fileManagerName, isMacPlatform, letterOf, primaryHeld, primaryModifiers, shortcutText } = require('../../src/shared/primary-key.mts');
 
 const RENDERER = path.resolve(__dirname, '..', '..', 'src', 'renderer');
 const mods = (ctrlKey, metaKey) => ({ ctrlKey, metaKey });
@@ -86,6 +86,11 @@ test('letterOf reads the letter key under Option on a Mac, where the key is a di
   assert.equal(letterOf({ key: 'ç', code: 'KeyC', altKey: true }, false), 'ç', 'off a Mac the typed key counts, so other layouts keep working');
   assert.equal(letterOf({ key: 'W', code: 'KeyZ', altKey: true }, false), 'w');
   assert.equal(letterOf({ key: '≤', code: 'Comma', altKey: true }, true), '≤', 'only letter keys are read by position');
+});
+
+test('fileManagerName is Finder on a Mac and Explorer elsewhere', () => {
+  assert.equal(fileManagerName(true), 'Finder');
+  assert.equal(fileManagerName(false), 'Explorer');
 });
 
 test('renderer code asks primary() instead of treating Ctrl and Cmd as one key', () => {

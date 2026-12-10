@@ -18,7 +18,7 @@ import { VaultManager } from './vaults.mts';
 import { drawIconBitmap } from './icon.mts';
 import os from 'node:os';
 import * as H from './shared/helpers.mts';
-import { isMacPlatform } from './shared/primary-key.mts';
+import { fileManagerName, isMacPlatform } from './shared/primary-key.mts';
 import * as convert from './convert.mts';
 import { runWorker } from './run-worker.mts';
 import * as crafts from './craft-host.mts';
@@ -896,7 +896,7 @@ function main() {
     const name = path.basename(fullPath).replace(/[. ]+$/, '');
     if (OPENABLE_EXT.test(name) && !EXEC_EXT.test(name)) return shell.openPath(fullPath);
     shell.showItemInFolder(fullPath);
-    return 'Shown in Explorer instead: Notes only opens documents and media itself.';
+    return 'Shown in ' + fileManagerName(ON_MAC) + ' instead: Notes only opens documents and media itself.';
   }
   handle('pages:frameUrl', (_e, id) => {
     const n = store.get(id);

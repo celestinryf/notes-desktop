@@ -37,6 +37,7 @@ const readHtmlClipboard = () => app.evaluate(async ({ clipboard }) => { const it
 const MAC = process.platform === 'darwin';
 const PRIMARY_NAME = MAC ? 'Cmd' : 'Ctrl';
 const ALT_NAME = MAC ? 'Option' : 'Alt';
+const FILE_MANAGER = MAC ? 'Finder' : 'Explorer';
 const DOC_START = MAC ? 'Meta+ArrowUp' : 'Control+Home';
 const DOC_END = MAC ? 'Meta+ArrowDown' : 'Control+End';
 const historyAt = (rev, file) => { try { return require('child_process').execFileSync('git', ['-C', path.join(dataDir, 'history'), 'show', rev + ':' + file], HIDDEN_TEXT); } catch (_) { return ''; } };
@@ -189,6 +190,8 @@ test('shortcut labels name the keys of this platform: Cmd and Option on a Mac, C
     redo: document.querySelector('[data-docx-act="redo"]').title,
     hotkeyPlaceholder: document.getElementById('hotkeyInput').placeholder,
     hotkeyValue: document.getElementById('hotkeyInput').value,
+    reveal: document.querySelector('#fileRevealBtn .lbl').textContent,
+    folderOpen: document.getElementById('folderMenuOpen').textContent,
   }));
   assert.deepEqual(labels, MAC ? {
     newNote: 'New note (Cmd+N)',
@@ -199,6 +202,8 @@ test('shortcut labels name the keys of this platform: Cmd and Option on a Mac, C
     redo: 'Redo (Cmd+Shift+Z)',
     hotkeyPlaceholder: 'Cmd+Option+N',
     hotkeyValue: 'Control+Option+Shift+F8',
+    reveal: 'Show in Finder',
+    folderOpen: 'Open folder in Finder',
   } : {
     newNote: 'New note (Ctrl+N)',
     palettePill: 'Ctrl P',
@@ -208,11 +213,13 @@ test('shortcut labels name the keys of this platform: Cmd and Option on a Mac, C
     redo: 'Redo (Ctrl+Y)',
     hotkeyPlaceholder: 'Ctrl+Alt+N',
     hotkeyValue: 'Ctrl+Alt+Shift+F8',
+    reveal: 'Show in Explorer',
+    folderOpen: 'Open folder in Explorer',
   });
   const html = await page.evaluate(() => document.body.innerHTML);
   await page.keyboard.press('Escape');
   await waitForDom(() => !document.getElementById('settingsDialog').open);
-  if (MAC) assert.doesNotMatch(html, /\b(?:Ctrl|Alt)\+/, 'no Windows key names left on a Mac');
+  if (MAC) assert.doesNotMatch(html, /\b(?:Ctrl|Alt)\+|\bExplorer\b|Recycle Bin/, 'no Windows key names or places left on a Mac');
 });
 
 test('rendered editor: ## becomes a heading, lists and checklists render, Markdown round-trips', async () => {
@@ -1878,7 +1885,7 @@ test('hardening: the page cannot be navigated away, and Open in default app refu
   assert.ok(note, 'linked');
   const before = await shellCalls();
   const res = await page.evaluate((id) => window.notesApi.files.openExternal(id), note.id);
-  assert.match(String(res), /Shown in Explorer instead/);
+  assert.match(String(res), new RegExp('Shown in ' + FILE_MANAGER + ' instead'));
   const after = await shellCalls();
   assert.equal(after.shown.at(-1), bat, 'shown in Explorer');
   assert.equal(after.opened.length, before.opened.length, 'the program was not run');
@@ -1985,7 +1992,7 @@ test('attachments and voice memos: files are copied in and linked; links open th
   await waitFor('opened', () => shellCalls().then((s) => s.opened.length === 1 && /attachments[\\/]budget\.csv$/.test(s.opened[0])));
   assert.match(String(await page.evaluate(() => window.notesApi.attachments.open('attachment://..%2F..%2Fnotes.json'))), /Not an attachment|not found/);
   fs.writeFileSync(path.join(dataDir, 'attachments', 'evil.bat'), '@echo off');
-  assert.match(String(await page.evaluate(() => window.notesApi.attachments.open('attachment://evil.bat'))), /Shown in Explorer instead/);
+  assert.match(String(await page.evaluate(() => window.notesApi.attachments.open('attachment://evil.bat'))), new RegExp('Shown in ' + FILE_MANAGER + ' instead'));
   assert.deepEqual((await shellCalls()).shown.map((p) => path.basename(p)), ['evil.bat'], 'shown in Explorer, never run');
   assert.equal((await shellCalls()).opened.length, 1, 'evil.bat was not handed to its default app');
   assert.match(String(await page.evaluate(() => window.notesApi.attachments.open('attachment://evil.bat.'))), /Not an attachment/);
