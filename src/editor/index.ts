@@ -20,6 +20,7 @@ import TableRow from '@tiptap/extension-table-row';
 import { Markdown } from 'tiptap-markdown';
 import { BlockMath, EscapedDollar, InlineMath, endMathEdit, hasEscapedDollar, insertMath, mathError, renderMath, type MathEdit, type MathKind } from './math.ts';
 import { mathOpeners, mathSource } from '../shared/math.mts';
+import { keyText } from '../renderer/primary-key.ts';
 
 function fingerprint(md: string | null | undefined) {
   let s = String(md || '').replace(/\r/g, '');
@@ -264,7 +265,7 @@ function pictureName(raw: string) {
 
 const isPictureEmbed = (node: PMNode) => node.attrs.embed === true && pictureName(String(node.attrs.raw)) !== null;
 
-const wikiLinkAttrs = (raw: string, embed: boolean) => ({ class: 'wikilink', 'data-wikilink': raw, 'data-embed': embed ? '' : null, title: 'Open "' + wikiLinkLabel(raw) + '" (Ctrl+click or Alt+Enter)' });
+const wikiLinkAttrs = (raw: string, embed: boolean) => ({ class: 'wikilink', 'data-wikilink': raw, 'data-embed': embed ? '' : null, title: 'Open "' + wikiLinkLabel(raw) + keyText('" (Ctrl+click or Alt+Enter)') });
 
 function wikiLinkElement(raw: string, embed: boolean) {
   const a = document.createElement('a');
@@ -280,7 +281,7 @@ function pictureEmbed(raw: string, name: string, picture: PictureLookup) {
   holder.className = 'wiki-embed';
   const img = document.createElement('img');
   img.alt = size || !alias ? name : alias;
-  img.title = name + ' (Ctrl+E shows the embed)';
+  img.title = name + keyText(' (Ctrl+E shows the embed)');
   img.setAttribute('data-wikilink', raw);
   img.setAttribute('data-embed', '');
   if (size) { img.width = Number(size[1]); if (size[2]) img.height = Number(size[2]); }
@@ -380,7 +381,7 @@ function wikiLinkStatus(resolve: WikiLinkResolver | undefined, requests: { reset
               if (node.type.name !== 'wikiLink') return;
               const raw = String(node.attrs.raw);
               if (!status.unresolved.has(wikiLinkName(raw))) return;
-              const title = node.attrs.embed ? 'Embedded file "' + wikiLinkLabel(raw) + '": the Markdown source (Ctrl+E) shows the embed' : 'No note named "' + wikiLinkLabel(raw) + '" in this vault';
+              const title = node.attrs.embed ? 'Embedded file "' + wikiLinkLabel(raw) + keyText('": the Markdown source (Ctrl+E) shows the embed') : 'No note named "' + wikiLinkLabel(raw) + '" in this vault';
               found.push(Decoration.node(pos, pos + node.nodeSize, { class: 'is-unresolved', title, 'aria-label': wikiLinkLabel(raw) + (node.attrs.embed ? ', embedded file' : ', no note in this vault') }));
             });
             return DecorationSet.create(state.doc, found);

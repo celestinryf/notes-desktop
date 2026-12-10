@@ -175,6 +175,37 @@ test('showing the window does not create stray notes once notes exist', async ()
   assert.equal(readNotes().notes.length, 1, 'second show created no extra note');
 });
 
+test('shortcut labels name the keys of this platform: Cmd and Option on a Mac, Ctrl and Alt elsewhere', async () => {
+  const labels = await page.evaluate(() => ({
+    newNote: document.getElementById('newNoteBtn').title,
+    palettePill: document.querySelector('#paletteBtn .keys').textContent,
+    lockKeys: document.querySelector('#lockBtn .keys').textContent,
+    deleteKeys: document.querySelector('#deleteBtn .keys').textContent,
+    matchCase: document.getElementById('findCaseBtn').title,
+    redo: document.querySelector('[data-docx-act="redo"]').title,
+    hotkeyPlaceholder: document.getElementById('hotkeyInput').placeholder,
+  }));
+  assert.deepEqual(labels, MAC ? {
+    newNote: 'New note (Cmd+N)',
+    palettePill: 'Cmd P',
+    lockKeys: 'Cmd+L',
+    deleteKeys: 'Cmd+Shift+Delete',
+    matchCase: 'Match case (Option+C)',
+    redo: 'Redo (Cmd+Shift+Z)',
+    hotkeyPlaceholder: 'Ctrl+Alt+N',
+  } : {
+    newNote: 'New note (Ctrl+N)',
+    palettePill: 'Ctrl P',
+    lockKeys: 'Ctrl+L',
+    deleteKeys: 'Ctrl+Shift+Del',
+    matchCase: 'Match case (Alt+C)',
+    redo: 'Redo (Ctrl+Y)',
+    hotkeyPlaceholder: 'Ctrl+Alt+N',
+  });
+  const html = await page.evaluate(() => document.body.innerHTML);
+  if (MAC) assert.doesNotMatch(html.replace(/id="hotkeyInput"[^>]*>/, ''), /\b(?:Ctrl|Alt)\+/, 'no Windows key names left on a Mac');
+});
+
 test('rendered editor: ## becomes a heading, lists and checklists render, Markdown round-trips', async () => {
   const step = (s) => console.log('  [rendered] ' + s);
   const T = { timeout: 8000 };

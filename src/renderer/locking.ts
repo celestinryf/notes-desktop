@@ -7,6 +7,7 @@ import { ipcErrorText } from './text.ts';
 import { toast } from './toast.ts';
 import { placePopover } from './popover.ts';
 import { focusBody, autoGrow } from './editor-view.ts';
+import { keyText } from './primary-key.ts';
 
 const { isViewerOnlyFile, isPlainTextFile } = H;
 
@@ -32,7 +33,7 @@ export function createLocking({ api, renderFileRow, flushSave, applyEditorMode, 
     el.lockBtn.classList.toggle('is-on', locked);
     setLabel(el.lockBtn, !locked ? 'Lock' : (open ? 'Unlocked' : 'Locked'));
     setIcon(el.lockBtn, locked && open ? 'lock-open' : 'lock');
-    el.lockBtn.title = !locked ? 'Lock this note with a password (Ctrl+L)' : (open ? 'Unlocked for now: lock again or remove the lock (Ctrl+L)' : 'Locked. Enter the password below to read it (Ctrl+L)');
+    el.lockBtn.title = !locked ? keyText('Lock this note with a password (Ctrl+L)') : (open ? keyText('Unlocked for now: lock again or remove the lock (Ctrl+L)') : keyText('Locked. Enter the password below to read it (Ctrl+L)'));
     if (locked && !open) {
       el.richEditor.classList.add('hidden');
       el.bodyInput.classList.add('hidden');

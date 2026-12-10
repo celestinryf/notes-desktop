@@ -1,5 +1,6 @@
 import { DEFAULT_PDF_TEXT_STYLE, PDF_TEXT_FONT_CSS, PDF_TEXT_PADDING, PDF_TEXT_MIN_WIDTH, MAX_PDF_TEXT, MAX_PDF_TEXT_MARKS, clampPdfTextSize, normalRect, parsePdfTextMark, parsePdfTextStyle, pdfTextLineHeight, pdfTextStyleOf, unwritablePdfChar } from '../shared/pdf-text-marks.mts';
 import type { PdfTextMark, PdfTextStyle, PdfRect } from '../shared/pdf-text-marks.mts';
+import { primary } from './primary-key.ts';
 
 export type PdfTextSelection = { style: PdfTextStyle, selected: boolean, issue: string | null };
 type Viewport = { scale: number, rotation: number, convertToViewportPoint: (x: number, y: number) => number[], convertToPdfPoint: (x: number, y: number) => number[], width: number, height: number };
@@ -369,7 +370,7 @@ export function createPdfTextMarks(container: HTMLElement, hooks: Hooks) {
 
   function onBodyKey(e: KeyboardEvent, id: string) {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); stopEditing(); return; }
-    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (!primary(e) || e.altKey) return;
     const key = e.key.toLowerCase();
     const toggles: Record<string, keyof PdfTextStyle> = { b: 'bold', i: 'italic', u: 'underline' };
     if (key in toggles) { e.preventDefault(); const mark = byId(id); if (mark) setStyle({ [toggles[key]]: !mark[toggles[key]] }); }

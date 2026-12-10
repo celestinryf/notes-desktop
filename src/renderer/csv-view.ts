@@ -1,4 +1,5 @@
 'use strict';
+import { keyText } from './primary-key.ts';
 export const NotesCsv = (function () {
   const MAX_ROWS = 2000;
   const MAX_COLS = 200;
@@ -61,7 +62,7 @@ export const NotesCsv = (function () {
     const src = String(text || '');
     const { rows, total } = parse(src, detectDelimiter(src, ext), MAX_ROWS + 1);
     if (!rows.length || (rows.length === 1 && rows[0].length === 1 && rows[0][0] === '')) {
-      container.append(note('This file is empty. Switch to Text (Ctrl+E) to write in it.'));
+      container.append(note(keyText('This file is empty. Switch to Text (Ctrl+E) to write in it.')));
       return { rows: 0, cols: 0 };
     }
     const widest = rows.reduce((n, r) => Math.max(n, r.length), 0);
@@ -94,7 +95,7 @@ export const NotesCsv = (function () {
     const rest: (string)[] = [];
     if (total - 1 > shown.length) rest.push('the first ' + shown.length.toLocaleString() + ' rows of ' + (total - 1).toLocaleString());
     if (widest > cols) rest.push('the first ' + cols + ' columns of ' + widest);
-    if (rest.length) container.append(note('Showing ' + rest.join(', and ') + '. Switch to Text (Ctrl+E) to see and edit all of it.'));
+    if (rest.length) container.append(note('Showing ' + rest.join(', and ') + keyText('. Switch to Text (Ctrl+E) to see and edit all of it.')));
     return { rows: total - 1, cols: widest };
   }
 

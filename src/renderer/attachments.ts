@@ -5,6 +5,7 @@ import * as H from '../shared/helpers.mts';
 import { toast } from './toast.ts';
 import { setActivity } from './activity.ts';
 import { tableShown } from './editor-view.ts';
+import { keyText } from './primary-key.ts';
 
 const { isViewerOnlyFile } = H;
 
@@ -29,7 +30,7 @@ export function createAttachments({ api, flushSave, refresh }: AttachmentsDeps) 
 
   function refuseInTable() {
     if (!tableShown()) return false;
-    toast('Switch to Text (Ctrl+E) to add this to the file.');
+    toast(keyText('Switch to Text (Ctrl+E) to add this to the file.'));
     return true;
   }
 
@@ -105,7 +106,7 @@ export function createAttachments({ api, flushSave, refresh }: AttachmentsDeps) 
         const label = '🎙 Voice memo ' + mm + ':' + ss;
         if (state.currentId === rec.noteId && !lockedNow()) {
           insertLinkIntoNote(label, saved.href);
-          toast('Voice memo saved (' + mm + ':' + ss + '). Ctrl+click the link to play it.');
+          toast('Voice memo saved (' + mm + ':' + ss + keyText('). Ctrl+click the link to play it.'));
         } else {
           const target = await api.notes.get(rec.noteId);
           if (target && !target.locked && !target.trashedAt && !isViewerOnlyFile(target)) {
@@ -122,7 +123,7 @@ export function createAttachments({ api, flushSave, refresh }: AttachmentsDeps) 
       const s = Math.round((Date.now() - rec.startedAt) / 1000);
       const clock = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
       setLabel(el.recordBtn, 'Stop recording (' + clock + ')');
-      setActivity('record', { text: 'Recording ' + clock, icon: 'audio-lines', stop: toggleRecording, stopLabel: 'Stop recording (Ctrl+Shift+G)' });
+      setActivity('record', { text: 'Recording ' + clock, icon: 'audio-lines', stop: toggleRecording, stopLabel: keyText('Stop recording (Ctrl+Shift+G)') });
     };
     tick(); rec.timer = setInterval(tick, 500);
   }

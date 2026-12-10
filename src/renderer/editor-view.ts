@@ -8,6 +8,7 @@ import { toast } from './toast.ts';
 import { matchingNotes } from './link-choices.ts';
 import { createMathEditor } from './math-editor.ts';
 import { createPageView } from './page-view.ts';
+import { keyText, primary } from './primary-key.ts';
 
 const { isViewerOnlyFile, isPlainTextFile } = H;
 
@@ -87,7 +88,7 @@ export function createEditorView({ api, refresh, updateStatus, updateSettings, s
       },
     });
     el.richEditor.addEventListener('click', (e) => {
-      if (!(e.ctrlKey || e.metaKey) || !(e.target instanceof Element)) return;
+      if (!primary(e) || !(e.target instanceof Element)) return;
       const wiki = e.target.closest('a[data-wikilink]');
       if (wiki) { e.preventDefault(); followWikiLink(wiki.getAttribute('data-wikilink') || ''); return; }
       const a = e.target.closest('a[href]');
@@ -236,7 +237,7 @@ export function createEditorView({ api, refresh, updateStatus, updateSettings, s
       if (!(await insertLink(it.create, created.id))) return;
       inline.notes = null;
       refresh({ keepEditor: true });
-      toast('Created "' + H.truncate(it.create, 40) + '". Ctrl+click the link to open it.');
+      toast('Created "' + H.truncate(it.create, 40) + keyText('". Ctrl+click the link to open it.'));
       return;
     }
     if (it.note) await insertLink(it.title, it.note.id, it.wiki);
@@ -299,7 +300,7 @@ export function createEditorView({ api, refresh, updateStatus, updateSettings, s
     const { label, what } = sourceButtonWords(state.current);
     setLabel(el.sourceBtn, label);
     el.sourceBtn.setAttribute('aria-label', what);
-    el.sourceBtn.title = what + ' (Ctrl+E)';
+    el.sourceBtn.title = what + keyText(' (Ctrl+E)');
   }
 
   function applyEditorMode(source: boolean) {
@@ -344,7 +345,7 @@ export function createEditorView({ api, refresh, updateStatus, updateSettings, s
     focusBody();
   }
 
-  const LINK_HINT = 'Alt+Enter opens the link';
+  const LINK_HINT = keyText('Alt+Enter opens the link');
   const FORMULA_HINT = 'Enter edits the formula';
   function showCaretHint(hint: string, on: boolean) {
     if (on && (state.sourceMode || el.richEditor.classList.contains('hidden'))) return;

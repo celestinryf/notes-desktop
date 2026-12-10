@@ -26,7 +26,7 @@ function sendKeysText(key, mods) {
 }
 
 function appleScriptLines(pid, key, mods) {
-  const using = ['command down'].concat(mods.shift ? ['shift down'] : [], mods.alt ? ['option down'] : []);
+  const using = (mods.macKeys || ['command']).concat(mods.shift ? ['shift'] : [], mods.alt ? ['option'] : []).map((k) => k + ' down');
   return [
     'tell application "System Events"',
     'set frontmost of (first process whose unix id is ' + Number(pid) + ') to true',
@@ -82,7 +82,7 @@ async function markPage(page) {
     window.__notesKeysSeen = [];
     if (window.__notesKeysListening) return;
     window.__notesKeysListening = true;
-    window.addEventListener('keydown', (e) => { if (e.metaKey || e.ctrlKey) window.__notesKeysSeen.push(e.key.toLowerCase()); }, true);
+    window.addEventListener('keydown', (e) => { if (e.metaKey || e.ctrlKey || e.altKey) window.__notesKeysSeen.push(/^Key[A-Z]$/.test(e.code) ? e.code.slice(3).toLowerCase() : e.key.toLowerCase()); }, true);
   });
 }
 
@@ -99,6 +99,8 @@ async function observe(app, page) {
     tabs: document.querySelectorAll('#tabList .tab').length,
     replaceOpen: !document.getElementById('replaceRow').classList.contains('hidden'),
     settingsOpen: document.getElementById('settingsDialog').open,
+    findOpen: !document.getElementById('findBar').classList.contains('hidden'),
+    matchCase: document.getElementById('findCaseBtn').getAttribute('aria-pressed') === 'true',
     searchText: document.getElementById('searchInput').value,
   }));
   return Object.assign(win, dom);
@@ -145,6 +147,12 @@ async function closeFindBar(page) {
   await page.keyboard.press('Escape').catch(() => {});
 }
 
+async function leaveFullScreen(app) {
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setFullScreen(false));
+  await waitUntil('the window left full screen', () => app.evaluate(({ BrowserWindow }) => !BrowserWindow.getAllWindows()[0].isFullScreen()), 10000);
+  await sleep(SETTLE_MS);
+}
+
 const stays = (obs) => [
   obs.reloaded && 'the app reloaded',
   !obs.visible && 'the window was hidden or closed',
@@ -184,6 +192,37 @@ const CASES = [
     key: 'h',
     check: (obs) => stays(obs).concat(obs.replaceOpen ? [] : ['the replace row did not open']),
     cleanup: (ctx) => closeFindBar(ctx.page),
+  },
+  {
+    name: 'Control+H on a Mac leaves find and replace closed',
+    platform: 'darwin',
+    setup: (ctx) => ensureNote(ctx.page),
+    key: 'h',
+    mods: { macKeys: ['control'] },
+    check: (obs) => stays(obs).concat(obs.replaceOpen ? ['Control+H opened the replace row'] : []),
+    cleanup: (ctx) => closeFindBar(ctx.page),
+  },
+  {
+    name: 'Control+Cmd+F on a Mac leaves find closed',
+    platform: 'darwin',
+    setup: (ctx) => ensureNote(ctx.page),
+    key: 'f',
+    mods: { macKeys: ['control', 'command'] },
+    check: (obs) => stays(obs).concat(obs.findOpen ? ['Control+Cmd+F opened find'] : []),
+    cleanup: async (ctx) => { await leaveFullScreen(ctx.app); await closeFindBar(ctx.page); },
+  },
+  {
+    name: 'Option+C on a Mac turns on match case in the find bar',
+    platform: 'darwin',
+    setup: async (ctx) => {
+      await ensureNote(ctx.page);
+      await ctx.page.keyboard.press('Meta+f');
+      await ctx.page.waitForSelector('#findBar:not(.hidden)');
+    },
+    key: 'c',
+    mods: { macKeys: ['option'] },
+    check: (obs, before) => stays(obs).concat(!before.matchCase && obs.matchCase ? [] : ['match case went from ' + before.matchCase + ' to ' + obs.matchCase]),
+    cleanup: async (ctx) => { await ctx.page.click('#findCaseBtn'); await closeFindBar(ctx.page); },
   },
   {
     name: 'W closes the tab and keeps the window open',

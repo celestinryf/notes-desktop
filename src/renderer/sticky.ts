@@ -2,6 +2,7 @@
 import * as H from '../shared/helpers.mts';
 import NotesIcons from './icons.js';
 import { pageElement } from './page-element.ts';
+import { primary } from './primary-key.ts';
 
 (function () {
   const api = window.notesApi;
@@ -105,9 +106,9 @@ import { pageElement } from './page-element.ts';
     el.title.addEventListener('dblclick', () => api.stickies.openInNotes(id));
     el.closeBtn.addEventListener('click', async () => { await flush(); api.stickies.close(id, { forget: true }); });
     window.addEventListener('keydown', (e) => {
-      const closeKey = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'w';
+      const closeKey = primary(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'w';
       if (e.key === 'Escape' || closeKey) { e.preventDefault(); flush().finally(() => api.stickies.close(id, { forget: false })); }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); flush(); }
+      if (primary(e) && e.key.toLowerCase() === 's') { e.preventDefault(); flush(); }
     });
     window.addEventListener('blur', () => { if (state.dirty) flush(); });
     api.on.flush(async () => { try { await flush(); } finally { api.app.flushDone(); } });
@@ -120,7 +121,7 @@ import { pageElement } from './page-element.ts';
       });
       el.editor.addEventListener('click', (e) => {
         const a = e.target instanceof Element ? e.target.closest('a[href]') : null;
-        if (a && (e.ctrlKey || e.metaKey)) {
+        if (a && primary(e)) {
           e.preventDefault();
           const href = a.getAttribute('href') || '';
           if (/^note:\/\//i.test(href)) api.stickies.openInNotes(href.replace(/^note:\/\//i, '').replace(/\/$/, ''));

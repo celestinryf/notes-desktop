@@ -38,6 +38,7 @@ import { createLocking } from './locking.ts';
 import { createAttachments } from './attachments.ts';
 import { createHistoryDialog } from './history-dialog.ts';
 import { createLibraryDialog, statusSentence } from './library-dialog.ts';
+import { isDeleteKey, keyLetter, keyText, labelShortcuts, primary, primaryInit } from './primary-key.ts';
 import { createWebPageDialog } from './web-page-dialog.ts';
 import { createGithubDialog } from './github-dialog.ts';
 import { createSpeech } from './speech.ts';
@@ -182,9 +183,9 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     el.toggleSidebarBtn.title = sidebarToggleTitle(layout);
   }
   function sidebarToggleTitle(layout: 'docked' | 'float') {
-    if (layout === 'docked') return 'Hide the sidebar (Ctrl+\\). Point at the window\u2019s left edge to bring it back.';
-    if (isNarrow()) return 'Hide the sidebar (Ctrl+\\)';
-    return 'Keep the sidebar open (Ctrl+\\)';
+    if (layout === 'docked') return keyText('Hide the sidebar (Ctrl+\\). Point at the window\u2019s left edge to bring it back.');
+    if (isNarrow()) return keyText('Hide the sidebar (Ctrl+\\)');
+    return keyText('Keep the sidebar open (Ctrl+\\)');
   }
   function peekSidebar(how: 'hover' | 'sticky') {
     if (GUEST || sidebarLayout() !== 'float') return;
@@ -527,13 +528,13 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
   }
 
   function renderListEmpty() {
-    const [title, sub] = state.query ? ['No matches', 'Nothing in this list has "' + state.query + '". Ctrl+P searches everything.']
+    const [title, sub] = state.query ? ['No matches', 'Nothing in this list has "' + state.query + keyText('". Ctrl+P searches everything.')]
       : state.view === 'trash' ? ['Trash is empty', 'Notes you delete wait here until you empty the trash.']
-      : state.view === 'pinned' ? ['Nothing pinned', 'Pin a note (Ctrl+D) to keep it at the top.']
-      : state.view === 'reminders' ? ['No reminders', 'Set one from a note\u2019s More menu, or press Ctrl+Shift+M.']
+      : state.view === 'pinned' ? ['Nothing pinned', keyText('Pin a note (Ctrl+D) to keep it at the top.')]
+      : state.view === 'reminders' ? ['No reminders', keyText('Set one from a note\u2019s More menu, or press Ctrl+Shift+M.')]
       : state.view === 'tag' ? ['No notes with this tag', '']
-      : state.view === 'folder' ? ['This folder is empty', 'Press Ctrl+N to write a note here.']
-      : ['No notes yet', 'Press Ctrl+N to write your first note.'];
+      : state.view === 'folder' ? ['This folder is empty', keyText('Press Ctrl+N to write a note here.')]
+      : ['No notes yet', keyText('Press Ctrl+N to write your first note.')];
     const emptyTitle = el.listEmpty.querySelector('.empty-title');
     const emptySub = el.listEmpty.querySelector('.empty-sub');
     if (emptyTitle) emptyTitle.textContent = title;
@@ -932,7 +933,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     if (item.kind === 'folder') { if (item.kids) setTreeOpen(item.node.id, !item.open); return; }
     if (item.kind === 'heading') { jumpToHeading(item.index); return; }
     if (item.kind === 'more') { showWholeLevel(item.folderId); return; }
-    const newTab = e.ctrlKey || e.metaKey;
+    const newTab = primary(e);
     if (!newTab && treeActiveKey !== item.key) {
       treeActiveKey = item.key;
       if (item.note.id === state.currentId) renderNoteTree();
@@ -1206,7 +1207,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     return 'Move out of ' + (from ? from.name : 'its folder');
   }
 
-  const FOLDER_FOCUS_HINT = 'Alt+arrows move this folder';
+  const FOLDER_FOCUS_HINT = keyText('Alt+arrows move this folder');
   function folderFocusHint(on: boolean) {
     if (on) { el.statusCode.textContent = FOLDER_FOCUS_HINT; el.statusCode.classList.remove('hidden'); return; }
     if (el.statusCode.textContent === FOLDER_FOCUS_HINT) { el.statusCode.textContent = ''; el.statusCode.classList.add('hidden'); }
@@ -1416,7 +1417,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
       t.dataset.index = String(i);
       t.draggable = true;
       const title = tabTitle(id);
-      t.title = title + (id ? '\nCtrl+click a note in the list to open it in a new tab. Middle-click closes.' : '');
+      t.title = title + (id ? keyText('\nCtrl+click a note in the list to open it in a new tab. Middle-click closes.') : '');
       const label = document.createElement('span');
       label.className = 'tab-title';
       label.textContent = title;
@@ -1424,7 +1425,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
       x.type = 'button';
       x.className = 'tab-close';
       x.innerHTML = I('x');
-      x.title = 'Close tab (Ctrl+W)';
+      x.title = keyText('Close tab (Ctrl+W)');
       x.setAttribute('aria-label', 'Close ' + title);
       t.append(label, x);
       frag.append(t);
@@ -1939,13 +1940,13 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     }
     state.currentLossless = lossless;
     state.lossyOverride = null;
-    el.bodyInput.placeholder = plainFile ? 'Plain text.' : 'Markdown source. Ctrl+E switches back to the rendered view.';
+    el.bodyInput.placeholder = plainFile ? 'Plain text.' : keyText('Markdown source. Ctrl+E switches back to the rendered view.');
     const wantSource = H.hasOwnView(note) ? false : (plainFile || settingsNow().editorMode === 'source' || !lossless || !state.rich);
     if (wantSource !== state.sourceMode) applyEditorMode(wantSource);
     if (markdown && !lossless && state.lossyToastFor !== note.id) {
       state.lossyToastFor = note.id;
       toast(note.filePath && !note.home
-        ? 'Opened as source: the rendered view would reformat this file. Ctrl+E switches anyway.'
+        ? keyText('Opened as source: the rendered view would reformat this file. Ctrl+E switches anyway.')
         : 'Opened as Markdown source: the rendered view would change some of this note’s formatting.');
     }
     autoGrow();
@@ -2064,9 +2065,9 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     canShow: () => !document.querySelector('dialog[open]'),
   });
   const TIPS = {
-    palette: 'Ctrl+P finds any note and runs any command.',
-    sidebar: 'Point at the window\u2019s left edge to bring the sidebar back. Ctrl+\\ docks it again.',
-    find: 'Alt+C matches the case, Alt+W whole words only.',
+    palette: keyText('Ctrl+P finds any note and runs any command.'),
+    sidebar: keyText('Point at the window\u2019s left edge to bring the sidebar back. Ctrl+\\ docks it again.'),
+    find: keyText('Alt+C matches the case, Alt+W whole words only.'),
   };
   const { openFind, closeFind, runFind, toggleReplace, toggleFindOption, replaceCurrent, replaceAll, clearFindHighlights, scrollTextareaToSelection, printNote, exportOfCurrent } = createFindBar({ api, flushSave, GUEST, onOpen: () => hints.hint(HINT.find, TIPS.find) });
 
@@ -2109,8 +2110,8 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     const towardPdf = syncSides && syncSides.pdf === 'right' ? 'arrow-right' : 'arrow-left';
     setIcon(el.syncForwardBtn, towardPdf);
     setIcon(el.syncBackwardBtn, towardPdf === 'arrow-right' ? 'arrow-left' : 'arrow-right');
-    el.syncForwardBtn.title = 'Show the line at the caret in the PDF (Ctrl+Alt+J)';
-    el.syncBackwardBtn.title = 'Show the source of the PDF page in view (Ctrl+Alt+J)';
+    el.syncForwardBtn.title = keyText('Show the line at the caret in the PDF (Ctrl+Alt+J)');
+    el.syncBackwardBtn.title = keyText('Show the source of the PDF page in view (Ctrl+Alt+J)');
     el.syncForwardBtn.setAttribute('aria-label', el.syncForwardBtn.title);
     el.syncBackwardBtn.setAttribute('aria-label', el.syncBackwardBtn.title);
   }
@@ -2223,8 +2224,8 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
 
   function externalLinkClick(e: MouseEvent, href: string) {
     if (!H.isOpenableLink(href)) return;
-    if (e.ctrlKey || e.metaKey) api.app.openExternal(href);
-    else toast((/^mailto:/i.test(href) ? 'This link writes to ' + href.replace(/^mailto:/i, '') : 'This link goes to ' + href) + '. Ctrl+click to open it.');
+    if (primary(e)) api.app.openExternal(href);
+    else toast((/^mailto:/i.test(href) ? 'This link writes to ' + href.replace(/^mailto:/i, '') : 'This link goes to ' + href) + keyText('. Ctrl+click to open it.'));
   }
 
   const { showImage, clearImage, toggleImageSize, syncImageToggle } = createImages({ api, showBanner });
@@ -2589,7 +2590,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
 
   function renderPinButton(on: boolean) {
     setPressed(el.pinBtn, on);
-    el.pinBtn.title = on ? 'Unpin (Ctrl+D)' : 'Pin to the top (Ctrl+D)';
+    el.pinBtn.title = on ? keyText('Unpin (Ctrl+D)') : keyText('Pin to the top (Ctrl+D)');
     el.pinBtn.setAttribute('aria-label', on ? 'Unpin note' : 'Pin note');
   }
 
@@ -2898,7 +2899,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
       else if (e.key === 'Escape' && el.settingsSearch.value) { e.preventDefault(); e.stopPropagation(); el.settingsSearch.value = ''; filterSettings(); }
     });
     el.settingsDialog.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') { e.preventDefault(); el.settingsSearch.focus(); el.settingsSearch.select(); }
+      if (primary(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') { e.preventDefault(); el.settingsSearch.focus(); el.settingsSearch.select(); }
     });
   }
 
@@ -3023,40 +3024,40 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     const side = (name: string, fn: () => unknown) => (GUEST ? () => toPeer({ type: 'command', name }) : fn);
     if (noteOpen) syncShareMenu();
     const list = [
-      cmd('new-note', 'Create', 'New note', 'square-pen', 'Ctrl+N', side('newNote', newNote)),
-      cmd('open-file', 'Create', 'Open a file as a note…', 'folder-open', 'Ctrl+O', side('openFiles', () => openFiles()), true, 'markdown pdf word docx txt html'),
+      cmd('new-note', 'Create', 'New note', 'square-pen', keyText('Ctrl+N'), side('newNote', newNote)),
+      cmd('open-file', 'Create', 'Open a file as a note…', 'folder-open', keyText('Ctrl+O'), side('openFiles', () => openFiles()), true, 'markdown pdf word docx txt html'),
       cmd('new-web-page', 'Create', 'New web page from this computer…', 'globe', '', side('newWebPage', newWebPage), true, 'localhost dev server url local site app port'),
       cmd('reload-page', 'This note', 'Reload the page', 'refresh-cw', 'F5', () => reloadPage(), noteOpen && pageShown(), 'refresh web html localhost'),
-      cmd('new-folder', 'Create', 'New folder', 'folder-plus', 'Ctrl+Shift+N', () => startCreateFolder(state.view === 'folder' ? state.folderId : null), !GUEST),
+      cmd('new-folder', 'Create', 'New folder', 'folder-plus', keyText('Ctrl+Shift+N'), () => startCreateFolder(state.view === 'folder' ? state.folderId : null), !GUEST),
       cmd('new-book', 'Create', 'New book', 'book-plus', '', () => startCreateFolder(null, true), !GUEST),
-      ...([['up', 'Move this folder up', 'arrow-up', 'Alt+Up', 'ArrowUp'], ['down', 'Move this folder down', 'arrow-down', 'Alt+Down', 'ArrowDown'], ['in', 'Move this folder into the folder above', 'arrow-right', 'Alt+Right', 'ArrowRight'], ['out', 'Move this folder out of its folder', 'arrow-left', 'Alt+Left', 'ArrowLeft']] as const)
+      ...([['up', 'Move this folder up', 'arrow-up', keyText('Alt+Up'), 'ArrowUp'], ['down', 'Move this folder down', 'arrow-down', keyText('Alt+Down'), 'ArrowDown'], ['in', 'Move this folder into the folder above', 'arrow-right', keyText('Alt+Right'), 'ArrowRight'], ['out', 'Move this folder out of its folder', 'arrow-left', keyText('Alt+Left'), 'ArrowLeft']] as const)
         .map(([what, title, icon, keys, key]) => cmd('folder-' + what, 'Folders', title, icon, '', () => { if (state.folderId) nudgeFolder(state.folderId, key); }, !GUEST && state.view === 'folder' && !!state.folderId && !!nudgeTarget(state.folderId, key), 'reorder drag sort ' + keys)),
-      cmd('filter-list', 'Go to', 'Filter the note list', 'search', 'Ctrl+Shift+F', searchList, true, 'search notes title text tags'),
-      cmd('library', 'Go to', 'History and sync', 'history', 'Ctrl+Shift+B', () => library.openLibrary(), !GUEST, 'versions git backup github restore earlier deleted bring back'),
+      cmd('filter-list', 'Go to', 'Filter the note list', 'search', keyText('Ctrl+Shift+F'), searchList, true, 'search notes title text tags'),
+      cmd('library', 'Go to', 'History and sync', 'history', keyText('Ctrl+Shift+B'), () => library.openLibrary(), !GUEST, 'versions git backup github restore earlier deleted bring back'),
       cmd('sync', 'Go to', 'Sync now', 'refresh-cw', '', () => library.syncNow(), !GUEST && !!library.statusNow()?.enabled && !!library.statusNow()?.remote, 'git push pull github backup another computer'),
       cmd('github', 'Go to', 'Sync with GitHub…', 'globe', '', () => github.open(), !GUEST, 'sign in github repository private sync another computer'),
       cmd('githubSignOut', 'Go to', 'Sign out of GitHub', 'log-out', '', () => github.signOut(), !GUEST && !!github.statusNow()?.signedIn, 'github account token'),
       cmd('save-version', 'Go to', 'Save a version now', 'save', '', () => library.saveVersionNow(), !GUEST && !!library.statusNow()?.enabled, 'git commit history snapshot'),
       cmd('notes-folder', 'Go to', 'Show the notes folder', 'folder-open', '', showNotesFolder, !!(state.info && state.info.homeVaultId), 'folder files explorer location markdown disk'),
-      fromButton(el.pinBtn, 'This note', { title: state.current && state.current.pinned ? 'Unpin' : 'Pin to the top', keys: 'Ctrl+D' }),
-      fromButton(el.sourceBtn, 'This note', { title: state.sourceMode ? 'Show the rendered view' : 'Show Markdown source', keys: 'Ctrl+E' }),
-      cmd('link', 'This note', 'Link the selected text', 'link', 'Ctrl+K', () => links.open(), noteOpen && !!state.rich && !state.sourceMode && !src.codeOn, 'url web address note reference'),
-      cmd('open-link', 'This note', 'Open link at caret', 'external-link', 'Alt+Enter', openLinkAtCaret, noteOpen && !!state.rich && !state.sourceMode, 'follow wikilink'),
-      cmd('formula', 'This note', 'Insert a formula', 'sigma', 'Ctrl+Shift+E', addFormula, noteOpen && canAddFormula(), 'math equation latex tex katex dollar inline'),
+      fromButton(el.pinBtn, 'This note', { title: state.current && state.current.pinned ? 'Unpin' : 'Pin to the top', keys: keyText('Ctrl+D') }),
+      fromButton(el.sourceBtn, 'This note', { title: state.sourceMode ? 'Show the rendered view' : 'Show Markdown source', keys: keyText('Ctrl+E') }),
+      cmd('link', 'This note', 'Link the selected text', 'link', keyText('Ctrl+K'), () => links.open(), noteOpen && !!state.rich && !state.sourceMode && !src.codeOn, 'url web address note reference'),
+      cmd('open-link', 'This note', 'Open link at caret', 'external-link', keyText('Alt+Enter'), openLinkAtCaret, noteOpen && !!state.rich && !state.sourceMode, 'follow wikilink'),
+      cmd('formula', 'This note', 'Insert a formula', 'sigma', keyText('Ctrl+Shift+E'), addFormula, noteOpen && canAddFormula(), 'math equation latex tex katex dollar inline'),
       cmd('formula-block', 'This note', 'Insert a formula block', 'sigma', '', () => insertFormula('block'), noteOpen && canAddFormula() && !state.sourceMode, 'math equation display latex tex katex'),
-      cmd('find', 'This note', 'Find in this note', 'search', 'Ctrl+F', () => openFind(), canFindInNote()),
-      cmd('find-case', 'This note', 'Find: match case' + (find.matchCase ? ' (on)' : ''), 'case-sensitive', 'Alt+C', () => toggleFindOption('matchCase'), find.open, 'case sensitive'),
-      cmd('find-word', 'This note', 'Find: whole word' + (find.wholeWord ? ' (on)' : ''), 'whole-word', 'Alt+W', () => toggleFindOption('wholeWord'), find.open, 'whole word'),
+      cmd('find', 'This note', 'Find in this note', 'search', keyText('Ctrl+F'), () => openFind(), canFindInNote()),
+      cmd('find-case', 'This note', 'Find: match case' + (find.matchCase ? ' (on)' : ''), 'case-sensitive', keyText('Alt+C'), () => toggleFindOption('matchCase'), find.open, 'case sensitive'),
+      cmd('find-word', 'This note', 'Find: whole word' + (find.wholeWord ? ' (on)' : ''), 'whole-word', keyText('Alt+W'), () => toggleFindOption('wholeWord'), find.open, 'whole word'),
       cmd('image-size', 'This note', 'Image: actual size, or fitted to the pane', 'zoom-in', 'Enter on the picture', () => toggleImageSize(), !!(state.current && state.current.fileKind === 'image'), 'zoom 100% fit picture'),
-      cmd('replace', 'This note', 'Find and replace', 'replace', 'Ctrl+H', () => { if (!find.open) openFind(); toggleReplace(true); }, canFindInNote()),
+      cmd('replace', 'This note', 'Find and replace', 'replace', keyText('Ctrl+H'), () => { if (!find.open) openFind(); toggleReplace(true); }, canFindInNote()),
       ...[...el.moreMenu.querySelectorAll<HTMLButtonElement>('.menu-item')].filter((b) => !el.moreFolded.contains(b)).map((b) => fromButton(b, 'This note')),
       ...compiling.commands(noteOpen).map((c) => Object.assign({ group: 'This file' }, c)),
-      cmd('pdf-source', 'This file', 'Show the source of this PDF page', 'arrow-left', 'Ctrl+Alt+J', sourceOfView, noteOpen && !!state.current && state.current.fileKind === 'pdf', 'latex tex synctex inverse search source'),
+      cmd('pdf-source', 'This file', 'Show the source of this PDF page', 'arrow-left', keyText('Ctrl+Alt+J'), sourceOfView, noteOpen && !!state.current && state.current.fileKind === 'pdf', 'latex tex synctex inverse search source'),
       fromButton(el.restoreBtn, 'This note'),
       fromButton(el.destroyBtn, 'This note'),
       ...[...el.shareMenu.querySelectorAll<HTMLButtonElement>('button[data-action]')].map((b) => ({ id: 'share-' + b.dataset.action, group: 'Share', title: (b.textContent || '').trim(), icon: 'share-2', keys: '', ok: noteOpen && !!state.current && !state.current.trashedAt && !b.classList.contains('hidden'), run: () => shareAction(b.dataset.action ?? '') })),
-      cmd('sidebar', 'View', sidebarLayout() === 'docked' ? 'Hide the sidebar' : 'Show the sidebar', 'panel-left', 'Ctrl+\\', toggleSidebar, !GUEST, 'auto hide float compact zen'),
-      cmd('list', 'View', el.app.classList.contains('list-collapsed') ? 'Show the note list' : 'Hide the note list', 'list', 'Ctrl+Shift+\\', toggleList, !GUEST),
+      cmd('sidebar', 'View', sidebarLayout() === 'docked' ? 'Hide the sidebar' : 'Show the sidebar', 'panel-left', keyText('Ctrl+\\'), toggleSidebar, !GUEST, 'auto hide float compact zen'),
+      cmd('list', 'View', el.app.classList.contains('list-collapsed') ? 'Show the note list' : 'Hide the note list', 'list', keyText('Ctrl+Shift+\\'), toggleList, !GUEST),
       cmd('tree-show-all', 'View', 'Show every note in this folder', 'list', '', () => showWholeLevel(state.view === 'folder' ? state.folderId : null), !GUEST && treeModeActive() && !!moreRow(state.view === 'folder' ? state.folderId : null), 'see more'),
       cmd('update-check', 'App', 'Check for updates', 'refresh-cw', '', checkForUpdates, !GUEST, 'update version upgrade pull'),
       cmd('update-apply', 'App', updateCommandTitle(appUpdate), 'download', '', applyUpdate, !GUEST && !!appUpdate && appUpdate.state === 'behind', 'update version upgrade restart retry'),
@@ -3065,13 +3066,13 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
       cmd('focus', 'View', 'Focus: hide the sidebar and the list', 'eye', '', () => updateSettings({ sidebarCollapsed: true, listCollapsed: true }), !GUEST && !(settingsNow().sidebarCollapsed && settingsNow().listCollapsed), 'zen distraction free writing'),
       cmd('width', 'View', settingsNow().editorWidth ? 'Writing column: full width' : 'Writing column: readable width', 'columns-2', '', () => updateSettings({ editorWidth: settingsNow().editorWidth ? 0 : 760 }), !!state.settings, 'measure line length narrow wide'),
       fromButton(el.splitViewBtn, 'View', { title: 'Split view: open a second side', ok: usable(el.splitViewBtn) }),
-      cmd('new-tab', 'View', 'New tab', 'plus', 'Ctrl+T', newEmptyTab),
-      cmd('close-tab', 'View', 'Close this tab', 'x', 'Ctrl+W', () => closeTab(tabs.at), tabs.ids.length > 0),
-      cmd('theme', 'View', effectiveTheme() === 'dark' ? 'Switch to light' : 'Switch to dark', 'sun-moon', 'Ctrl+Shift+L', () => updateSettings({ theme: effectiveTheme() === 'dark' ? 'light' : 'dark' }), true, 'theme dark light mode'),
+      cmd('new-tab', 'View', 'New tab', 'plus', keyText('Ctrl+T'), newEmptyTab),
+      cmd('close-tab', 'View', 'Close this tab', 'x', keyText('Ctrl+W'), () => closeTab(tabs.at), tabs.ids.length > 0),
+      cmd('theme', 'View', effectiveTheme() === 'dark' ? 'Switch to light' : 'Switch to dark', 'sun-moon', keyText('Ctrl+Shift+L'), () => updateSettings({ theme: effectiveTheme() === 'dark' ? 'light' : 'dark' }), true, 'theme dark light mode'),
       ...(['all', 'pinned', 'reminders', 'trash'] as const).map((v) => cmd('go-' + v, 'Go to', { all: 'All notes', pinned: 'Pinned', reminders: 'Reminders', trash: 'Trash' }[v], { all: 'notebook-text', pinned: 'star', reminders: 'bell', trash: 'trash-2' }[v], '', () => setView(v), !GUEST)),
       ...flattenTree(state.tree).map((f) => cmd('folder-' + f.id, 'Go to', (f.book ? 'Book: ' : 'Folder: ') + f.name, f.book ? 'book-open' : 'folder', '', () => setView('folder', f.id), !GUEST)),
       ...[...el.tagList.querySelectorAll<HTMLButtonElement>('.nav-item')].map((b) => cmd('tag-' + b.firstChild?.textContent, 'Go to', 'Tag: #' + b.firstChild?.textContent, 'hash', '', () => b.click(), !GUEST)),
-      cmd('settings', 'App', 'Settings', 'settings', 'Ctrl+,', side('settings', () => openSettings()), true, 'preferences options hotkey font search'),
+      cmd('settings', 'App', 'Settings', 'settings', keyText('Ctrl+,'), side('settings', () => openSettings()), true, 'preferences options hotkey font search'),
       ...Object.keys(NotesThemes.SCHEMES).map((id) => cmd('scheme-' + id, 'View', 'Colour scheme: ' + NotesThemes.SCHEMES[id].name, 'palette', '', () => updateSettings({ colorScheme: id }), !GUEST && (settingsNow().colorScheme) !== id, 'theme colors appearance')),
       cmd('scheme-custom', 'View', 'Colour scheme: custom colours…', 'palette', '', side('settings', () => { openSettings(); document.getElementById('set-appearance')?.scrollIntoView({ block: 'start' }); }), true, 'theme colors appearance pick'),
       cmd('import', 'App', 'Import Markdown files…', 'download', '', () => el.importBtn.click(), !GUEST),
@@ -3107,7 +3108,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
 
   function onKeydown(e: KeyboardEvent) {
     if (e.isComposing || e.keyCode === 229) return;
-    const ctrl = e.ctrlKey || e.metaKey;
+    const ctrl = primary(e);
     const inDialog = el.palette.open || el.settingsDialog.open || el.splitDialog.open || el.linkDialog.open || el.remindDialog.open || el.lockDialog.open || el.liveDialog.open || el.historyDialog.open || el.libraryDialog.open || el.githubDialog.open || el.signDialog.open || el.webPageDialog.open;
     if (ctrl && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's' && (pdfOpen() || docxOpen())) {
       e.preventDefault();
@@ -3178,7 +3179,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
         default: break;
       }
     }
-    if (ctrl && e.shiftKey && e.key === 'Delete') { e.preventDefault(); trashCurrent(); return; }
+    if (ctrl && e.shiftKey && isDeleteKey(e)) { e.preventDefault(); trashCurrent(); return; }
     if (ctrl && e.shiftKey && e.key.toLowerCase() === 'l') {
       e.preventDefault();
       updateSettings({ theme: effectiveTheme() === 'dark' ? 'light' : 'dark' });
@@ -3192,7 +3193,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     if (ctrl && e.shiftKey && !e.altKey && e.code === 'Backslash') { e.preventDefault(); toggleList(); return; }
     if (ctrl && e.shiftKey && e.key.toLowerCase() === 'r') { e.preventDefault(); toggleReadAloud(); return; }
     if (ctrl && !e.shiftKey && !e.altKey && e.key === 'Enter' && !inDialog && compiling.canCompile()) { e.preventDefault(); compiling.compile(); return; }
-    if (ctrl && e.altKey && !e.shiftKey && e.key.toLowerCase() === 'j' && !inDialog) {
+    if (ctrl && e.altKey && !e.shiftKey && keyLetter(e) === 'j' && !inDialog) {
       if (compiling.canCompile()) { e.preventDefault(); compiling.showLineInPdf(); return; }
       if (state.current && state.current.fileKind === 'pdf') { e.preventDefault(); sourceOfView(); return; }
     }
@@ -3210,7 +3211,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     if (ctrl && e.shiftKey && e.key.toLowerCase() === 's') { e.preventDefault(); openShareMenu(); return; }
     if (ctrl && e.shiftKey && e.key.toLowerCase() === 'p') { e.preventDefault(); printNote(); return; }
     if (e.key === 'F3' && find.open) { e.preventDefault(); runFind(!e.shiftKey); return; }
-    if (find.open && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'c' || e.key === 'C' || e.key === 'w' || e.key === 'W')) { e.preventDefault(); toggleFindOption(e.key === 'c' || e.key === 'C' ? 'matchCase' : 'wholeWord'); return; }
+    if (find.open && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (keyLetter(e) === 'c' || keyLetter(e) === 'w')) { e.preventDefault(); toggleFindOption(keyLetter(e) === 'c' ? 'matchCase' : 'wholeWord'); return; }
     if (ctrl && e.shiftKey && e.key.toLowerCase() === 'd') { e.preventDefault(); startDictation(); return; }
     if (e.altKey && !ctrl && !e.shiftKey && e.key === 'Enter' && !state.sourceMode && el.richEditor.contains(document.activeElement)) {
       e.preventDefault();
@@ -3352,7 +3353,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     el.replaceOneBtn.addEventListener('click', replaceCurrent);
     el.replaceAllBtn.addEventListener('click', replaceAll);
     el.replaceInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (e.ctrlKey || e.metaKey || e.altKey) replaceAll(); else replaceCurrent(); }
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (primary(e) || e.altKey) replaceAll(); else replaceCurrent(); }
       else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFind(); }
     });
     el.attachBtn.addEventListener('click', attachFiles);
@@ -3380,7 +3381,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     el.botCloseBtn.addEventListener('click', () => toggleBot(false));
     el.botRunBtn.addEventListener('click', runBot);
     el.botTerminalBtn.addEventListener('click', openBotTerminal);
-    el.botPrompt.addEventListener('keydown', (e) => { e.stopPropagation(); if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runBot(); } if (e.key === 'Escape') { e.preventDefault(); toggleBot(false); } });
+    el.botPrompt.addEventListener('keydown', (e) => { e.stopPropagation(); if (primary(e) && e.key === 'Enter') { e.preventDefault(); runBot(); } if (e.key === 'Escape') { e.preventDefault(); toggleBot(false); } });
     api.on.botEvent(onBotEvent);
     if (window.speechSynthesis) { populateVoices(); window.speechSynthesis.addEventListener('voiceschanged', populateVoices); }
     el.ttsVoiceSelect.addEventListener('change', () => setDraft({ ttsVoice: el.ttsVoiceSelect.value }));
@@ -3620,6 +3621,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
 
   async function init() {
     NotesIcons.hydrate(document);
+    labelShortcuts(document.body, [el.hotkeyInput]);
     watchBand(shareCaption);
     const [settings, info] = await Promise.all([api.settings.get(), api.app.info()]);
     if (GUEST) document.body.classList.add('pane-guest');
@@ -3632,7 +3634,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     webPages.bind();
     api.on.pageKey((k) => {
       if (k.reload) { reloadPage(); return; }
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: k.key, code: k.code, ctrlKey: k.ctrl, shiftKey: k.shift, altKey: k.alt, bubbles: true, cancelable: true }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: k.key, code: k.code, ...primaryInit(k.primary), shiftKey: k.shift, altKey: k.alt, bubbles: true, cancelable: true }));
     });
     github.bind();
     bindTabs();

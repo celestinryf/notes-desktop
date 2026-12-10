@@ -478,7 +478,7 @@ function main() {
       if (pages.frameNavigation(e.url, e.frame, foreignFrames) !== 'allow') e.preventDefault();
     });
     w.webContents.on('before-input-event', (event, input) => {
-      const shortcut = pages.pageShortcut(input);
+      const shortcut = pages.pageShortcut(input, process.platform);
       const focused = shortcut ? w.webContents.focusedFrame : null;
       if (!shortcut || !focused || !pages.isForeignFrame(focused, foreignFrames)) return;
       const owner = pages.ownerFrame(focused, foreignFrames);

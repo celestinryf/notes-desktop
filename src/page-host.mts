@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { MIME } from './craft-host.mts';
 import { loopbackUrl } from './shared/helpers.mts';
+import { isMacPlatform, primaryHeld } from './shared/primary-key.mts';
 
 const SCHEME = 'notespage';
 
@@ -142,13 +143,13 @@ function permissionAllowed(permission: string, requestingUrl: string) {
 const FORWARDED_CTRL = new Set(['e', 'p', 'n', 'o', 't', 'w', ',', 'tab', '\\']);
 const FORWARDED_CTRL_SHIFT = new Set(['b', 'n', 'tab', '\\', '|']);
 
-function pageShortcut(input: Pick<Electron.Input, 'type' | 'key' | 'code' | 'control' | 'meta' | 'shift' | 'alt'>): PageKey | null {
+function pageShortcut(input: Pick<Electron.Input, 'type' | 'key' | 'code' | 'control' | 'meta' | 'shift' | 'alt'>, platform: string): PageKey | null {
   if (!input || input.type !== 'keyDown') return null;
   const key = String(input.key || '');
-  const ctrl = !!(input.control || input.meta);
-  const plain = { key, code: String(input.code || ''), ctrl, shift: !!input.shift, alt: !!input.alt, reload: false };
-  if (key === 'F5' && !ctrl && !input.alt) return Object.assign(plain, { reload: true });
-  if (!ctrl || input.alt) return null;
+  const primary = primaryHeld({ ctrlKey: !!input.control, metaKey: !!input.meta }, isMacPlatform(platform));
+  const plain = { key, code: String(input.code || ''), primary, shift: !!input.shift, alt: !!input.alt, reload: false };
+  if (key === 'F5' && !primary && !input.alt) return Object.assign(plain, { reload: true });
+  if (!primary || input.alt) return null;
   const k = key.toLowerCase();
   if (k === 'r' && !input.shift) return Object.assign(plain, { reload: true });
   return (input.shift ? FORWARDED_CTRL_SHIFT : FORWARDED_CTRL).has(k) ? plain : null;
