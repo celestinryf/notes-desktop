@@ -219,7 +219,9 @@ test('shortcut labels name the keys of this platform: Cmd and Option on a Mac, C
   const html = await page.evaluate(() => document.body.innerHTML);
   await page.keyboard.press('Escape');
   await waitForDom(() => !document.getElementById('settingsDialog').open);
-  if (MAC) assert.doesNotMatch(html, /\b(?:Ctrl|Alt)\+|\bExplorer\b|Recycle Bin/, 'no Windows key names or places left on a Mac');
+  if (MAC) assert.doesNotMatch(html, /\b(?:Ctrl|Alt)\+|>(?:Ctrl|Alt)<|\bExplorer\b|Recycle Bin/, 'no Windows key names or places left on a Mac');
+  const keyCaps = await page.$$eval('.palette-foot kbd, .empty-sub kbd', (caps) => caps.map((k) => k.textContent));
+  assert.ok(keyCaps.includes(PRIMARY_NAME), 'the key caps name ' + PRIMARY_NAME + ': ' + keyCaps.join(' '));
 });
 
 test('rendered editor: ## becomes a heading, lists and checklists render, Markdown round-trips', async () => {

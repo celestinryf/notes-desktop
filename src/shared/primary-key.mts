@@ -30,7 +30,7 @@ const fileManagerName = (mac: boolean) => (mac ? 'Finder' : 'Explorer');
 function shortcutText(text: string, mac: boolean) {
   if (!mac) return text;
   const chords = Object.entries(MAC_CHORDS).reduce((out, [other, macChord]) => out.split(other).join(macChord), text);
-  return chords.replace(/\bCtrl(?=[+ ])/g, 'Cmd').replace(/\bAlt(?=\+)/g, 'Option');
+  return chords.replace(/\bCtrl(?=[+ ]|$)/g, 'Cmd').replace(/\bAlt(?=\+|$)/g, 'Option');
 }
 
 export { fileManagerName, isMacPlatform, letterOf, primaryHeld, primaryModifiers, shortcutText };

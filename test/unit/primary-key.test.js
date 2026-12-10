@@ -76,7 +76,14 @@ test('shortcutText is safe to run twice and leaves words that only contain the k
     const once = shortcutText(label, true);
     assert.equal(shortcutText(once, true), once, label);
   }
-  for (const text of ['Control the alternate path', 'SaltAlt', 'XCtrl+N', 'Alt text', 'Ctrl']) assert.equal(shortcutText(text, true), text);
+  for (const text of ['Control the alternate path', 'SaltAlt', 'XCtrl+N', 'Alt text', 'Ctrlz', 'Use Alt keys']) assert.equal(shortcutText(text, true), text);
+});
+
+test('shortcutText renames a lone key cap, as in the palette footer and the empty list', () => {
+  assert.equal(shortcutText('Ctrl', true), 'Cmd');
+  assert.equal(shortcutText('Alt', true), 'Option');
+  assert.equal(shortcutText('Ctrl', false), 'Ctrl');
+  assert.equal(shortcutText('Alt', false), 'Alt');
 });
 
 test('letterOf reads the letter key under Option on a Mac, where the key is a different character', () => {
