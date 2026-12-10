@@ -35,6 +35,8 @@ const findNote = (title) => readNotes().notes.find((n) => n.title === title);
 const HIDDEN_TEXT = { encoding: 'utf8', windowsHide: true };
 const readHtmlClipboard = () => app.evaluate(async ({ clipboard }) => { const item = (await clipboard.read()).find((i) => i.types.includes('text/html')); return item ? (await item.getType('text/html')).text() : ''; });
 const MAC = process.platform === 'darwin';
+const PRIMARY_NAME = MAC ? 'Cmd' : 'Ctrl';
+const ALT_NAME = MAC ? 'Option' : 'Alt';
 const DOC_START = MAC ? 'Meta+ArrowUp' : 'Control+Home';
 const DOC_END = MAC ? 'Meta+ArrowDown' : 'Control+End';
 const historyAt = (rev, file) => { try { return require('child_process').execFileSync('git', ['-C', path.join(dataDir, 'history'), 'show', rev + ':' + file], HIDDEN_TEXT); } catch (_) { return ''; } };
@@ -2370,7 +2372,7 @@ test('settings: changes preview on the page and are written by Save changes; the
   await waitForDom(() => !document.getElementById('settingsDialog').open);
   await waitFor('everything persisted', () => { const t = readNotes().settings; return t.theme === 'dark' && t.fontSize === 20 && t.alwaysOnTop === true && t.hotkey === 'Control+Alt+F10'; });
   await waitFor('hotkey re-registered', () => app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered('Control+Alt+F10')));
-  assert.equal(await page.textContent('#hotkeyHint'), 'Ctrl + Alt + F10');
+  assert.equal(await page.textContent('#hotkeyHint'), MAC ? 'Control + Option + F10' : 'Ctrl + Alt + F10');
   console.log('  [settings] OS reports alwaysOnTop =', await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isAlwaysOnTop()));
 
   await page.keyboard.press('ControlOrMeta+,');
@@ -2522,7 +2524,7 @@ test('hidden sidebar: no rail and nothing in the tab bar; the toggles stay in it
     await page.mouse.move(header.x, header.y);
     await sleep(700);
     assert.equal(await isPeeking(), true, 'the pointer on the header keeps the sidebar out');
-    assert.equal(await page.getAttribute('#toggleSidebarBtn', 'title'), 'Keep the sidebar open (Ctrl+\\)');
+    assert.equal(await page.getAttribute('#toggleSidebarBtn', 'title'), 'Keep the sidebar open (' + PRIMARY_NAME + '+\\)');
 
     const listShown = () => page.evaluate(() => getComputedStyle(document.querySelector('.list-pane')).display !== 'none');
     await page.click('#toggleListBtn');
@@ -2560,7 +2562,7 @@ test('narrow window: the floating sidebar keeps its toggles, and its sidebar tog
     await waitFor('sidebar floats in', isPeeking);
     await waitFor('the toggles show', () => page.isVisible('#toggleSidebarBtn'));
     await waitFor('the toggles sit inside the floating sidebar', togglesInsideSidebar);
-    assert.equal(await page.getAttribute('#toggleSidebarBtn', 'title'), 'Hide the sidebar (Ctrl+\\)');
+    assert.equal(await page.getAttribute('#toggleSidebarBtn', 'title'), 'Hide the sidebar (' + PRIMARY_NAME + '+\\)');
     await page.click('#toggleSidebarBtn');
     await waitFor('the sidebar goes away', async () => !(await isPeeking()));
     assert.equal(await isSidebarCollapsed(), true, 'still floating: the window is narrow');
@@ -2808,7 +2810,7 @@ test('tips: a small pop in the corner shows once for hiding the sidebar and for 
 
     await page.keyboard.press('ControlOrMeta+f');
     await page.waitForSelector('#findBar:not(.hidden)');
-    await waitFor('the find tip shows', async () => /Alt\+C/.test((await pop()) || ''));
+    await waitFor('the find tip shows', async () => ((await pop()) || '').includes(ALT_NAME + '+C'));
     await page.keyboard.press('Escape');
     await waitForDom(() => document.getElementById('findBar').classList.contains('hidden'));
     assert.notEqual(await pop(), null, 'Esc closed find first, the tip is still there');
@@ -2877,7 +2879,7 @@ test('folders move up, down, in and out: by drag in the sidebar and the note lis
 
     const openTitle = await page.inputValue('#titleInput');
     await page.focus(row('Alpha'));
-    assert.equal(await page.$eval('#statusCode', (s) => s.textContent), 'Alt+arrows move this folder', 'the status line says what Alt+arrows do');
+    assert.equal(await page.$eval('#statusCode', (s) => s.textContent), ALT_NAME + '+arrows move this folder', 'the status line says what Alt+arrows do');
     await page.keyboard.press('Alt+ArrowDown');
     await expectShape('Gamma(Beta,Alpha)');
     assert.equal(await focusedName(), 'Alpha', 'the moved row keeps the focus');
@@ -3325,7 +3327,7 @@ test('an HTML file opens as its page: scripts run, files beside it load, Ctrl+E 
   assert.equal(await frame.evaluate(async () => (await fetch('../outside.txt')).status), 404, 'nothing above the page folder is served');
 
   await frame.focus('body');
-  await realKeyIn('E', ['control']);
+  await realKeyIn('E', [MAC ? 'meta' : 'control']);
   await waitForDom(() => document.getElementById('pageHost').classList.contains('hidden') && !document.getElementById('bodyInput').classList.contains('hidden'));
   assert.equal((await page.textContent('#sourceBtn')).trim(), 'Page', 'Ctrl+E from inside the page reached Notes');
   await fillBody(pageHtml('Edited'));
