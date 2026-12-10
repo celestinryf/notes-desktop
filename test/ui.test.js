@@ -35,6 +35,9 @@ const findNote = (title) => readNotes().notes.find((n) => n.title === title);
 const HIDDEN_TEXT = { encoding: 'utf8', windowsHide: true };
 const readHtmlClipboard = () => app.evaluate(async ({ clipboard }) => { const item = (await clipboard.read()).find((i) => i.types.includes('text/html')); return item ? (await item.getType('text/html')).text() : ''; });
 const MAC = process.platform === 'darwin';
+const PRIMARY_NAME = MAC ? 'Cmd' : 'Ctrl';
+const ALT_NAME = MAC ? 'Option' : 'Alt';
+const FILE_MANAGER = MAC ? 'Finder' : 'Explorer';
 const DOC_START = MAC ? 'Meta+ArrowUp' : 'Control+Home';
 const DOC_END = MAC ? 'Meta+ArrowDown' : 'Control+End';
 const historyAt = (rev, file) => { try { return require('child_process').execFileSync('git', ['-C', path.join(dataDir, 'history'), 'show', rev + ':' + file], HIDDEN_TEXT); } catch (_) { return ''; } };
@@ -173,6 +176,52 @@ test('showing the window does not create stray notes once notes exist', async ()
   await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.hide(); w.showInactive(); w.webContents.send('app:shown'); });
   await sleep(600);
   assert.equal(readNotes().notes.length, 1, 'second show created no extra note');
+});
+
+test('shortcut labels name the keys of this platform: Cmd and Option on a Mac, Ctrl and Alt elsewhere', async () => {
+  await page.keyboard.press('ControlOrMeta+,');
+  await page.waitForSelector('#settingsDialog[open]');
+  const labels = await page.evaluate(() => ({
+    newNote: document.getElementById('newNoteBtn').title,
+    palettePill: document.querySelector('#paletteBtn .keys').textContent,
+    lockKeys: document.querySelector('#lockBtn .keys').textContent,
+    deleteKeys: document.querySelector('#deleteBtn .keys').textContent,
+    matchCase: document.getElementById('findCaseBtn').title,
+    redo: document.querySelector('[data-docx-act="redo"]').title,
+    hotkeyPlaceholder: document.getElementById('hotkeyInput').placeholder,
+    hotkeyValue: document.getElementById('hotkeyInput').value,
+    reveal: document.querySelector('#fileRevealBtn .lbl').textContent,
+    folderOpen: document.getElementById('folderMenuOpen').textContent,
+  }));
+  assert.deepEqual(labels, MAC ? {
+    newNote: 'New note (Cmd+N)',
+    palettePill: 'Cmd P',
+    lockKeys: 'Cmd+L',
+    deleteKeys: 'Cmd+Shift+Delete',
+    matchCase: 'Match case (Option+C)',
+    redo: 'Redo (Cmd+Shift+Z)',
+    hotkeyPlaceholder: 'Cmd+Option+N',
+    hotkeyValue: 'Control+Option+Shift+F8',
+    reveal: 'Show in Finder',
+    folderOpen: 'Open folder in Finder',
+  } : {
+    newNote: 'New note (Ctrl+N)',
+    palettePill: 'Ctrl P',
+    lockKeys: 'Ctrl+L',
+    deleteKeys: 'Ctrl+Shift+Del',
+    matchCase: 'Match case (Alt+C)',
+    redo: 'Redo (Ctrl+Y)',
+    hotkeyPlaceholder: 'Ctrl+Alt+N',
+    hotkeyValue: 'Ctrl+Alt+Shift+F8',
+    reveal: 'Show in Explorer',
+    folderOpen: 'Open folder in Explorer',
+  });
+  const html = await page.evaluate(() => document.body.innerHTML);
+  await page.keyboard.press('Escape');
+  await waitForDom(() => !document.getElementById('settingsDialog').open);
+  if (MAC) assert.doesNotMatch(html, /\b(?:Ctrl|Alt)\+|>(?:Ctrl|Alt)<|\bExplorer\b|Recycle Bin/, 'no Windows key names or places left on a Mac');
+  const keyCaps = await page.$$eval('.palette-foot kbd, .empty-sub kbd', (caps) => caps.map((k) => k.textContent));
+  assert.ok(keyCaps.includes(PRIMARY_NAME), 'the key caps name ' + PRIMARY_NAME + ': ' + keyCaps.join(' '));
 });
 
 test('rendered editor: ## becomes a heading, lists and checklists render, Markdown round-trips', async () => {
@@ -1838,7 +1887,7 @@ test('hardening: the page cannot be navigated away, and Open in default app refu
   assert.ok(note, 'linked');
   const before = await shellCalls();
   const res = await page.evaluate((id) => window.notesApi.files.openExternal(id), note.id);
-  assert.match(String(res), /Shown in Explorer instead/);
+  assert.match(String(res), new RegExp('Shown in ' + FILE_MANAGER + ' instead'));
   const after = await shellCalls();
   assert.equal(after.shown.at(-1), bat, 'shown in Explorer');
   assert.equal(after.opened.length, before.opened.length, 'the program was not run');
@@ -1945,7 +1994,7 @@ test('attachments and voice memos: files are copied in and linked; links open th
   await waitFor('opened', () => shellCalls().then((s) => s.opened.length === 1 && /attachments[\\/]budget\.csv$/.test(s.opened[0])));
   assert.match(String(await page.evaluate(() => window.notesApi.attachments.open('attachment://..%2F..%2Fnotes.json'))), /Not an attachment|not found/);
   fs.writeFileSync(path.join(dataDir, 'attachments', 'evil.bat'), '@echo off');
-  assert.match(String(await page.evaluate(() => window.notesApi.attachments.open('attachment://evil.bat'))), /Shown in Explorer instead/);
+  assert.match(String(await page.evaluate(() => window.notesApi.attachments.open('attachment://evil.bat'))), new RegExp('Shown in ' + FILE_MANAGER + ' instead'));
   assert.deepEqual((await shellCalls()).shown.map((p) => path.basename(p)), ['evil.bat'], 'shown in Explorer, never run');
   assert.equal((await shellCalls()).opened.length, 1, 'evil.bat was not handed to its default app');
   assert.match(String(await page.evaluate(() => window.notesApi.attachments.open('attachment://evil.bat.'))), /Not an attachment/);
@@ -2332,7 +2381,7 @@ test('settings: changes preview on the page and are written by Save changes; the
   await waitForDom(() => !document.getElementById('settingsDialog').open);
   await waitFor('everything persisted', () => { const t = readNotes().settings; return t.theme === 'dark' && t.fontSize === 20 && t.alwaysOnTop === true && t.hotkey === 'Control+Alt+F10'; });
   await waitFor('hotkey re-registered', () => app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered('Control+Alt+F10')));
-  assert.equal(await page.textContent('#hotkeyHint'), 'Ctrl + Alt + F10');
+  assert.equal(await page.textContent('#hotkeyHint'), MAC ? 'Control + Option + F10' : 'Ctrl + Alt + F10');
   console.log('  [settings] OS reports alwaysOnTop =', await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isAlwaysOnTop()));
 
   await page.keyboard.press('ControlOrMeta+,');
@@ -2484,7 +2533,7 @@ test('hidden sidebar: no rail and nothing in the tab bar; the toggles stay in it
     await page.mouse.move(header.x, header.y);
     await sleep(700);
     assert.equal(await isPeeking(), true, 'the pointer on the header keeps the sidebar out');
-    assert.equal(await page.getAttribute('#toggleSidebarBtn', 'title'), 'Keep the sidebar open (Ctrl+\\)');
+    assert.equal(await page.getAttribute('#toggleSidebarBtn', 'title'), 'Keep the sidebar open (' + PRIMARY_NAME + '+\\)');
 
     const listShown = () => page.evaluate(() => getComputedStyle(document.querySelector('.list-pane')).display !== 'none');
     await page.click('#toggleListBtn');
@@ -2522,7 +2571,7 @@ test('narrow window: the floating sidebar keeps its toggles, and its sidebar tog
     await waitFor('sidebar floats in', isPeeking);
     await waitFor('the toggles show', () => page.isVisible('#toggleSidebarBtn'));
     await waitFor('the toggles sit inside the floating sidebar', togglesInsideSidebar);
-    assert.equal(await page.getAttribute('#toggleSidebarBtn', 'title'), 'Hide the sidebar (Ctrl+\\)');
+    assert.equal(await page.getAttribute('#toggleSidebarBtn', 'title'), 'Hide the sidebar (' + PRIMARY_NAME + '+\\)');
     await page.click('#toggleSidebarBtn');
     await waitFor('the sidebar goes away', async () => !(await isPeeking()));
     assert.equal(await isSidebarCollapsed(), true, 'still floating: the window is narrow');
@@ -2770,7 +2819,7 @@ test('tips: a small pop in the corner shows once for hiding the sidebar and for 
 
     await page.keyboard.press('ControlOrMeta+f');
     await page.waitForSelector('#findBar:not(.hidden)');
-    await waitFor('the find tip shows', async () => /Alt\+C/.test((await pop()) || ''));
+    await waitFor('the find tip shows', async () => ((await pop()) || '').includes(ALT_NAME + '+C'));
     await page.keyboard.press('Escape');
     await waitForDom(() => document.getElementById('findBar').classList.contains('hidden'));
     assert.notEqual(await pop(), null, 'Esc closed find first, the tip is still there');
@@ -2839,7 +2888,7 @@ test('folders move up, down, in and out: by drag in the sidebar and the note lis
 
     const openTitle = await page.inputValue('#titleInput');
     await page.focus(row('Alpha'));
-    assert.equal(await page.$eval('#statusCode', (s) => s.textContent), 'Alt+arrows move this folder', 'the status line says what Alt+arrows do');
+    assert.equal(await page.$eval('#statusCode', (s) => s.textContent), ALT_NAME + '+arrows move this folder', 'the status line says what Alt+arrows do');
     await page.keyboard.press('Alt+ArrowDown');
     await expectShape('Gamma(Beta,Alpha)');
     assert.equal(await focusedName(), 'Alpha', 'the moved row keeps the focus');
@@ -3287,7 +3336,7 @@ test('an HTML file opens as its page: scripts run, files beside it load, Ctrl+E 
   assert.equal(await frame.evaluate(async () => (await fetch('../outside.txt')).status), 404, 'nothing above the page folder is served');
 
   await frame.focus('body');
-  await realKeyIn('E', ['control']);
+  await realKeyIn('E', [MAC ? 'meta' : 'control']);
   await waitForDom(() => document.getElementById('pageHost').classList.contains('hidden') && !document.getElementById('bodyInput').classList.contains('hidden'));
   assert.equal((await page.textContent('#sourceBtn')).trim(), 'Page', 'Ctrl+E from inside the page reached Notes');
   await fillBody(pageHtml('Edited'));

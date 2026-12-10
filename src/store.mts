@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import * as H from './shared/helpers.mts';
 import { isObjectLike, isRecord } from './shared/helpers.mts';
 import * as Themes from './shared/themes.mts';
+import { isMacPlatform } from './shared/primary-key.mts';
 import * as F from './files.mts';
 import * as L from './lock.mts';
 import * as FM from './shared/front-matter.mts';
@@ -495,7 +496,7 @@ function sanitizePanes(raw: unknown): Panes {
 function sanitizeSettings(input: unknown) {
   const src: Record<string, unknown> = isRecord(input) ? input : {};
   const s: Settings = Object.assign({}, DEFAULT_SETTINGS, src);
-  const acc = H.parseAccelerator(s.hotkey);
+  const acc = H.parseAccelerator(s.hotkey, isMacPlatform(process.platform));
   s.hotkey = acc.ok && acc.value ? acc.value : DEFAULT_SETTINGS.hotkey;
   s.theme = ['system', 'light', 'dark'].includes(s.theme) ? s.theme : 'system';
   s.customColors = Themes.cleanCustom(s.customColors);

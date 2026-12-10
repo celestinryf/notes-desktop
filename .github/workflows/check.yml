@@ -70,3 +70,32 @@ jobs:
           path: |
             ${{ runner.temp }}/ui.txt
             ${{ runner.temp }}/ui.tap
+
+  mac-shots:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      SCENES: more,palette,find-options
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Screens of this branch on macOS
+        run: pnpm shots --scene "$SCENES" --theme light --out "$RUNNER_TEMP/mac-shots/after"
+      - name: Screens of the base branch on macOS
+        run: |
+          git checkout --force ${{ github.event.pull_request.base.sha }} -- .
+          pnpm install --frozen-lockfile
+          pnpm shots --scene "$SCENES" --theme light --out "$RUNNER_TEMP/mac-shots/before"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mac-shots
+          path: ${{ runner.temp }}/mac-shots

@@ -6,6 +6,7 @@ import * as H from '../shared/helpers.mts';
 import { ipcErrorText } from './text.ts';
 import { toast } from './toast.ts';
 import type { createCraftNotes } from './craft-notes.ts';
+import { keyText, primary } from './primary-key.ts';
 
 type DocxController = ReturnType<NonNullable<typeof NotesDocxEditor>['create']>;
 type DocxOpened = NonNullable<Awaited<ReturnType<DocxController['open']>>>;
@@ -70,7 +71,7 @@ export function createWordNote({ api, flushSave, showBanner, reportFileSaved, ex
         say: toast,
         onBlur: () => flushSave({ fromBlur: true }),
         onKey: (e) => {
-          const ctrl = e.ctrlKey || e.metaKey;
+          const ctrl = primary(e);
           if (ctrl && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') { e.preventDefault(); flushDocx({ explicit: true }); }
           else if (e.key === 'Escape' && !e.isComposing) { e.preventDefault(); flushSave().then(() => api.app.hide()); }
         },
@@ -81,7 +82,7 @@ export function createWordNote({ api, flushSave, showBanner, reportFileSaved, ex
 
   function docxBannerFor(res: DocxOpened) {
     const fixed = res.readOnly ? ' ' + res.readOnly + (res.readOnly === 1 ? ' paragraph has' : ' paragraphs have') + ' links, charts, text boxes, tracked changes or similar, and cannot be edited here; use "Open with…" for those.' : '';
-    if (res.editable) return 'Click into the text to edit it. Ctrl+B, Ctrl+I and Ctrl+U (or the buttons) set bold, italic and underline. Save (Ctrl+S) writes your changes into the document, and the original is backed up first.' + fixed;
+    if (res.editable) return keyText('Click into the text to edit it. Ctrl+B, Ctrl+I and Ctrl+U (or the buttons) set bold, italic and underline. Save (Ctrl+S) writes your changes into the document, and the original is backed up first.') + fixed;
     return 'Word document, shown as laid out in the file. It cannot be edited here: ' + (res.block || 'none of its text is plain enough for Notes to write back safely') + '. Use "Open in default app" in the More menu to edit it in Word.';
   }
 

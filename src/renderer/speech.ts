@@ -5,6 +5,7 @@ import * as H from '../shared/helpers.mts';
 import { toast } from './toast.ts';
 import { setActivity } from './activity.ts';
 import { focusBody } from './editor-view.ts';
+import { keyText } from './primary-key.ts';
 
 const { isViewerOnlyFile, isNonMarkdownFile } = H;
 
@@ -43,7 +44,7 @@ export function createSpeech({ api }: SpeechDeps) {
     tts.active = active;
     setLabel(el.readAloudBtn, active ? 'Stop reading' : 'Read aloud');
     el.readAloudBtn.classList.toggle('is-on', active);
-    setActivity('read', active ? { text: 'Reading aloud', icon: 'volume-2', stop: stopReadAloud, stopLabel: 'Stop reading (Ctrl+Shift+R)' } : null);
+    setActivity('read', active ? { text: 'Reading aloud', icon: 'volume-2', stop: stopReadAloud, stopLabel: keyText('Stop reading (Ctrl+Shift+R)') } : null);
   }
 
   function stopReadAloud() {

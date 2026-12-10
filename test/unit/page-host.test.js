@@ -112,22 +112,34 @@ test('isForeignFrame and ownerFrame find the Notes page that holds a web page', 
 
 const key = (k, mods) => Object.assign({ type: 'keyDown', key: k, code: '', control: false, meta: false, shift: false, alt: false }, mods);
 
+const winShortcut = (input) => pages.pageShortcut(input, 'win32');
+const macShortcut = (input) => pages.pageShortcut(input, 'darwin');
+
 test('pageShortcut forwards Notes shortcuts out of a page and leaves the page its own keys', () => {
-  assert.deepEqual(pages.pageShortcut(key('F5')), { key: 'F5', code: '', ctrl: false, shift: false, alt: false, reload: true });
-  assert.equal(pages.pageShortcut(key('r', { control: true })).reload, true);
-  assert.equal(pages.pageShortcut(key('R', { control: true })).reload, true);
-  assert.equal(pages.pageShortcut(key('e', { control: true })).reload, false);
-  for (const k of ['e', 'p', 'n', 'o', 't', 'w', ',', 'Tab', '\\']) assert.ok(pages.pageShortcut(key(k, { control: true })), 'Ctrl+' + k);
-  for (const k of ['b', 'B', 'N', 'Tab']) assert.ok(pages.pageShortcut(key(k, { control: true, shift: true })), 'Ctrl+Shift+' + k);
-  assert.ok(pages.pageShortcut(key('e', { meta: true })), 'Cmd counts as Ctrl');
-  for (const k of ['c', 'v', 'x', 'a', 'z', 'y', 'f', 's', 'k', 'l']) assert.equal(pages.pageShortcut(key(k, { control: true })), null, 'Ctrl+' + k + ' stays in the page');
-  assert.equal(pages.pageShortcut(key('r', { control: true, shift: true })), null, 'Ctrl+Shift+R stays in the page');
-  assert.equal(pages.pageShortcut(key('e', { control: true, alt: true })), null);
-  assert.equal(pages.pageShortcut(key('F5', { alt: true })), null);
-  assert.equal(pages.pageShortcut(key('e')), null);
-  assert.equal(pages.pageShortcut(key('Escape')), null);
-  assert.equal(pages.pageShortcut(Object.assign(key('F5'), { type: 'keyUp' })), null);
-  assert.equal(pages.pageShortcut(null), null);
+  assert.deepEqual(winShortcut(key('F5')), { key: 'F5', code: '', primary: false, shift: false, alt: false, reload: true });
+  assert.equal(winShortcut(key('r', { control: true })).reload, true);
+  assert.equal(winShortcut(key('R', { control: true })).reload, true);
+  assert.equal(winShortcut(key('e', { control: true })).reload, false);
+  for (const k of ['e', 'p', 'n', 'o', 't', 'w', ',', 'Tab', '\\']) assert.ok(winShortcut(key(k, { control: true })), 'Ctrl+' + k);
+  for (const k of ['b', 'B', 'N', 'Tab']) assert.ok(winShortcut(key(k, { control: true, shift: true })), 'Ctrl+Shift+' + k);
+  assert.ok(winShortcut(key('e', { meta: true })), 'the Windows key counts as Ctrl off a Mac');
+  for (const k of ['c', 'v', 'x', 'a', 'z', 'y', 'f', 's', 'k', 'l']) assert.equal(winShortcut(key(k, { control: true })), null, 'Ctrl+' + k + ' stays in the page');
+  assert.equal(winShortcut(key('r', { control: true, shift: true })), null, 'Ctrl+Shift+R stays in the page');
+  assert.equal(winShortcut(key('e', { control: true, alt: true })), null);
+  assert.equal(winShortcut(key('F5', { alt: true })), null);
+  assert.equal(winShortcut(key('e')), null);
+  assert.equal(winShortcut(key('Escape')), null);
+  assert.equal(winShortcut(Object.assign(key('F5'), { type: 'keyUp' })), null);
+  assert.equal(winShortcut(null), null);
+});
+
+test('pageShortcut on a Mac forwards Cmd shortcuts and leaves Control to the page', () => {
+  assert.deepEqual(macShortcut(key('e', { meta: true })), { key: 'e', code: '', primary: true, shift: false, alt: false, reload: false });
+  assert.equal(macShortcut(key('r', { meta: true })).reload, true);
+  assert.ok(macShortcut(key('n', { meta: true, shift: true })), 'Cmd+Shift+N');
+  for (const k of ['e', 'p', 'n', 'o', 't', 'w', 'r']) assert.equal(macShortcut(key(k, { control: true })), null, 'Control+' + k + ' stays in the page');
+  assert.equal(macShortcut(key('w', { control: true, meta: true })), null, 'Control+Cmd+W stays in the page');
+  assert.equal(macShortcut(key('c', { meta: true })), null, 'Cmd+C stays in the page');
 });
 
 test('the notespage scheme can fetch, stream and keep storage', () => {

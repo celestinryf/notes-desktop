@@ -281,13 +281,15 @@ function isBindableKey(key: string) {
   return SINGLE_KEY_RE.test(key) || FKEY_RE.test(key) || NUMPAD_RE.test(key) || NAMED_KEYS.has(key.toLowerCase());
 }
 
-function parseAccelerator(str: string): { ok: true, value: string } | { ok: false, reason: string } {
+const MAC_MODIFIER_NAMES: Record<string, string> = { commandorcontrol: 'Cmd', cmdorctrl: 'Cmd', command: 'Cmd', cmd: 'Cmd', super: 'Cmd', meta: 'Cmd', control: 'Control', ctrl: 'Control', alt: 'Option', option: 'Option' };
+
+function parseAccelerator(str: string, mac: boolean): { ok: true, value: string } | { ok: false, reason: string } {
   const parts = String(str || '').split('+').map((p) => p.trim()).filter(Boolean);
-  if (parts.length < 2) return { ok: false, reason: 'A hotkey needs at least one modifier and a key, like Ctrl+Alt+N.' };
+  if (parts.length < 2) return { ok: false, reason: 'A hotkey needs at least one modifier and a key, like ' + displayAccelerator('CommandOrControl+Alt+N', mac).replace(/ /g, '') + '.' };
   const key = parts[parts.length - 1];
   const mods = parts.slice(0, -1);
   if (!mods.every((m) => MODIFIERS.has(m.toLowerCase()))) return { ok: false, reason: 'Unknown modifier in "' + str + '".' };
-  if (!mods.some((m) => m.toLowerCase() !== 'shift')) return { ok: false, reason: 'Use Ctrl, Alt, or Win together with the key (Shift alone would block normal typing).' };
+  if (!mods.some((m) => m.toLowerCase() !== 'shift')) return { ok: false, reason: (mac ? 'Use Cmd, Control, or Option' : 'Use Ctrl, Alt, or Win') + ' together with the key (Shift alone would block normal typing).' };
   if (!isBindableKey(key)) return { ok: false, reason: '"' + key + '" is not a key that can be bound.' };
   const normMods = mods.map((m) => {
     const l = m.toLowerCase();
@@ -299,7 +301,8 @@ function parseAccelerator(str: string): { ok: true, value: string } | { ok: fals
   return { ok: true, value: normMods.join('+') + '+' + normKey };
 }
 
-function displayAccelerator(str?: string) {
+function displayAccelerator(str: string | undefined, mac: boolean) {
+  if (mac) return String(str || '').split('+').map((part) => MAC_MODIFIER_NAMES[part.toLowerCase()] || part).join(' + ');
   return String(str || '')
     .replace(/CommandOrControl|CmdOrCtrl/gi, 'Ctrl')
     .replace(/Control/gi, 'Ctrl')

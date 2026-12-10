@@ -3,6 +3,7 @@ import { state } from './state.ts';
 import * as H from '../shared/helpers.mts';
 import { toast } from './toast.ts';
 import { toLocalInputValue } from './remind-times.ts';
+import { keyText } from './primary-key.ts';
 
 interface RemindersDeps {
   api: NotesApi;
@@ -17,7 +18,7 @@ export function createReminders({ api, flushSave, refreshCurrentMeta }: Reminder
     el.remindBtn.classList.toggle('hidden', !note || !!note.trashedAt);
     el.remindBtn.classList.toggle('is-on', on);
     setLabel(el.remindBtn, on ? 'Reminder: ' + H.formatWhen(remindAt) : 'Remind me…');
-    el.remindBtn.title = on ? 'Reminder set for ' + H.formatWhen(remindAt) + ' (Ctrl+Shift+M to change)' : 'Remind me about this note (Ctrl+Shift+M)';
+    el.remindBtn.title = on ? 'Reminder set for ' + H.formatWhen(remindAt) + keyText(' (Ctrl+Shift+M to change)') : keyText('Remind me about this note (Ctrl+Shift+M)');
   }
 
   function openRemindDialog() {

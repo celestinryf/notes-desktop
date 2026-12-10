@@ -2,6 +2,7 @@ import { el, setLabel } from './dom.ts';
 import { state } from './state.ts';
 import * as H from '../shared/helpers.mts';
 import { toast } from './toast.ts';
+import { keyText } from './primary-key.ts';
 
 const { isViewerOnlyFile, isPlainTextFile } = H;
 
@@ -16,7 +17,7 @@ export function createStickyButton({ api, flushSave, refreshCurrentMeta }: Stick
     const on = !!(note && note.sticky);
     el.stickyBtn.classList.toggle('is-on', on);
     setLabel(el.stickyBtn, on ? 'Take off the desktop' : 'Stick to the desktop');
-    el.stickyBtn.title = on ? 'Remove this note from the desktop (Ctrl+Shift+T)' : 'Put this note on the desktop as a sticky (Ctrl+Shift+T)';
+    el.stickyBtn.title = on ? keyText('Remove this note from the desktop (Ctrl+Shift+T)') : keyText('Put this note on the desktop as a sticky (Ctrl+Shift+T)');
     const notMarkdown = isViewerOnlyFile(note) || isPlainTextFile(note);
     el.stickyBtn.disabled = !note || !!note.trashedAt || (notMarkdown && !on) || !!note.locked;
     el.stickyBtn.title = note && note.locked ? 'Locked notes cannot be stickies' : el.stickyBtn.title;

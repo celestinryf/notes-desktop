@@ -13,7 +13,7 @@ test.after(async () => {
 });
 
 for (const c of CASES) {
-  test(c.name, async () => {
+  test(c.name, { skip: c.platform && c.platform !== process.platform && 'runs on ' + c.platform + ' only' }, async () => {
     const { failures, after } = await runCase(ctx, c);
     assert.deepEqual(failures, [], JSON.stringify(after));
   });

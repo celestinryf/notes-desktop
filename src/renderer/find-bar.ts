@@ -9,6 +9,7 @@ import { toast } from './toast.ts';
 import { findOffsets, isQueryText } from './find-text.ts';
 import type { FindOptions } from './find-text.ts';
 import { tableShown, focusBody } from './editor-view.ts';
+import { keyText } from './primary-key.ts';
 
 const { isViewerOnlyFile } = H;
 const FORMULA_NODES = '.math-inline, .math-block';
@@ -79,7 +80,7 @@ export function createFindBar({ api, flushSave, GUEST, onOpen }: FindBarDeps) {
       if (find.sourceHits.length) { const next = find.sourceHits.findIndex((h) => h >= at + text.length); find.active = next === -1 ? 0 : next; showActiveMatch(); }
       return;
     }
-    if (tableShown()) { toast('Switch to Text (Ctrl+E) to replace in this file.'); return; }
+    if (tableShown()) { toast(keyText('Switch to Text (Ctrl+E) to replace in this file.')); return; }
     if (!state.rich) return;
     const wantedIdx = find.active;
     runFind(true, true, true);
@@ -126,7 +127,7 @@ export function createFindBar({ api, flushSave, GUEST, onOpen }: FindBarDeps) {
       ta.value = out + ta.value.slice(last);
       ta.dispatchEvent(new Event('input', { bubbles: true }));
     } else {
-      if (tableShown()) { toast('Switch to Text (Ctrl+E) to replace in this file.'); return; }
+      if (tableShown()) { toast(keyText('Switch to Text (Ctrl+E) to replace in this file.')); return; }
       if (!state.rich) return;
       runFind(true, true, true);
       n = state.rich.replaceRanges(find.ranges, text);

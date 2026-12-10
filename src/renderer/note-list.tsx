@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { Gap, useVirtualRows } from './virtual-rows.tsx';
 import type { Reveal } from './virtual-rows.tsx';
+import { primary } from './primary-key.ts';
 
 type ListSize = 'short' | 'tall';
 const LIST_SIZES: Record<ListSize, number> = { short: 60, tall: 100 };
@@ -62,7 +63,7 @@ function NoteList<T extends Row>({ layout, activeId, scroller, deps, handle, sho
             className={'note-row' + (id === activeId ? ' is-active' : '')}
             title={deps.title(row)}
             draggable={drag || undefined}
-            onClick={(e) => deps.open(id, e.ctrlKey || e.metaKey)}
+            onClick={(e) => deps.open(id, primary(e))}
             onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); deps.open(id, true); } }}
             onDragStart={drag ? (e) => { e.currentTarget.classList.add('is-dragging'); deps.dragStart(id, e.nativeEvent); } : undefined}
             onDragEnd={drag ? (e) => { e.currentTarget.classList.remove('is-dragging'); deps.dragEnd(); } : undefined}

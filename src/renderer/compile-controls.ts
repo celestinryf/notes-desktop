@@ -9,6 +9,7 @@ import { ENGINES, ENGINE_LABELS, DEFAULT_TEX_OPTIONS, readMagic, stemOf } from '
 import { ISSUE_ICON, dirOf, isWithin, joinPath, plural, samePath, sortedIssues, statusOf } from '../shared/tex-results.mts';
 import { EMPTY_REFERENCES, withBuffer } from '../shared/tex-refs.mts';
 import type { TexHelp, TexMark } from '../code/index.ts';
+import { keyText } from './primary-key.ts';
 
 type Deps = {
   api: NotesApi,
@@ -57,7 +58,7 @@ export function createCompileControls({ api, flushSave, openFile, showOutput, re
     setIcon(el.compileBtn, busy ? 'square' : 'play');
     setLabel(el.compileBtn, busy ? 'Stop' : 'Compile');
     const engine = readMagic(src.value).program || optionsOf(n).engine;
-    el.compileBtn.title = busy ? 'Stop compiling (Ctrl+Enter)' : 'Compile to PDF with ' + ENGINE_LABELS[engine] + ' (Ctrl+Enter)';
+    el.compileBtn.title = busy ? keyText('Stop compiling (Ctrl+Enter)') : 'Compile to PDF with ' + ENGINE_LABELS[engine] + keyText(' (Ctrl+Enter)');
     setLabel(el.moreCompileBtn, busy ? 'Stop compiling' : 'Compile to PDF');
     const result = resultOf(n);
     const status = statusOf(result, busy, edited.has(n.id));
@@ -123,7 +124,7 @@ export function createCompileControls({ api, flushSave, openFile, showOutput, re
     if (!isTex(n)) return;
     let box: TexBox | null = null;
     try { box = await api.tex.forward(n.id, caretLine()); } catch (_) { box = null; }
-    if (!box) { toast(resultOf(n) ? 'The PDF has no place for this line. Compile again to bring it up to date.' : 'Compile first (Ctrl+Enter), then this line can be found in the PDF.'); return; }
+    if (!box) { toast(resultOf(n) ? 'The PDF has no place for this line. Compile again to bring it up to date.' : keyText('Compile first (Ctrl+Enter), then this line can be found in the PDF.')); return; }
     await revealInPdf(box);
   }
 
@@ -160,7 +161,7 @@ export function createCompileControls({ api, flushSave, openFile, showOutput, re
     const result = resultOf(n);
     closeMenus();
     const log = result ? result.log : null;
-    if (!result) el.compileSummary.textContent = 'Press Compile (Ctrl+Enter) to make a PDF from this file. Errors and warnings will be listed here.';
+    if (!result) el.compileSummary.textContent = keyText('Press Compile (Ctrl+Enter) to make a PDF from this file. Errors and warnings will be listed here.');
     else if (!result.ok) el.compileSummary.textContent = result.message;
     else el.compileSummary.textContent = [log && log.errors ? plural(log.errors, 'error') : '', log && log.warnings ? plural(log.warnings, 'warning') : '', log && log.badBoxes ? plural(log.badBoxes, 'overfull or underfull box', 'overfull or underfull boxes') : ''].filter(Boolean).join(', ') || 'Compiled with no errors or warnings.';
     const issues = log ? sortedIssues(log.issues) : [];
@@ -289,7 +290,7 @@ export function createCompileControls({ api, flushSave, openFile, showOutput, re
     if (!isTex(n)) return;
     const result = resultOf(n);
     const issues = result && result.log ? sortedIssues(result.log.issues).filter((i) => i.line) : [];
-    if (!issues.length) { toast(result ? 'No errors or warnings with a line to go to.' : 'Compile first (Ctrl+Enter).'); return; }
+    if (!issues.length) { toast(result ? 'No errors or warnings with a line to go to.' : keyText('Compile first (Ctrl+Enter).')); return; }
     const last = visited.get(n.id);
     const at = last === undefined ? (step === 1 ? 0 : issues.length - 1) : (last + step + issues.length) % issues.length;
     visited.set(n.id, at);
@@ -335,8 +336,8 @@ export function createCompileControls({ api, flushSave, openFile, showOutput, re
     if (!isTex(n)) return null;
     return {
       references: (text) => referencesOf(n, text),
-      marker: (open) => { const s = iconSpan(open ? 'chevron-down' : 'chevron-right', open ? 'Fold (Ctrl+Shift+[)' : 'Unfold (Ctrl+Shift+])'); s.className = 'fold-marker'; return s; },
-      placeholder: () => { const s = iconSpan('ellipsis', 'Unfold (Ctrl+Shift+])'); s.className = 'fold-placeholder'; s.setAttribute('role', 'button'); s.setAttribute('aria-label', 'Folded lines. Unfold'); return s; },
+      marker: (open) => { const s = iconSpan(open ? 'chevron-down' : 'chevron-right', open ? keyText('Fold (Ctrl+Shift+[)') : keyText('Unfold (Ctrl+Shift+])')); s.className = 'fold-marker'; return s; },
+      placeholder: () => { const s = iconSpan('ellipsis', keyText('Unfold (Ctrl+Shift+])')); s.className = 'fold-placeholder'; s.setAttribute('role', 'button'); s.setAttribute('aria-label', 'Folded lines. Unfold'); return s; },
     };
   }
 
@@ -388,21 +389,21 @@ export function createCompileControls({ api, flushSave, openFile, showOutput, re
     const options = n && tex ? optionsOf(n) : DEFAULT_TEX_OPTIONS;
     const program = tex ? readMagic(src.value).program : null;
     return [
-      { id: 'tex-stop', title: 'Stop compiling', icon: 'square', keys: 'Ctrl+Enter', run: () => compile(false), ok: tex && busy, keywords: 'latex tex cancel' },
+      { id: 'tex-stop', title: 'Stop compiling', icon: 'square', keys: keyText('Ctrl+Enter'), run: () => compile(false), ok: tex && busy, keywords: 'latex tex cancel' },
       { id: 'tex-next', title: 'Go to the next compile error', icon: 'arrow-down', keys: 'F8', run: () => stepIssue(1), ok: tex && !!resultOf(n), keywords: 'latex tex error warning problem' },
       { id: 'tex-previous', title: 'Go to the previous compile error', icon: 'arrow-up', keys: 'Shift+F8', run: () => stepIssue(-1), ok: tex && !!resultOf(n), keywords: 'latex tex error warning problem' },
       { id: 'tex-results', title: 'Show the compile results', icon: 'circle-alert', keys: '', run: openResults, ok: tex && !!resultOf(n), keywords: 'latex tex errors warnings log' },
       { id: 'tex-log', title: 'Show the full compile log', icon: 'scroll-text', keys: '', run: showLog, ok: tex && !!logPathOf(resultOf(n)), keywords: 'latex tex log' },
       { id: 'tex-pdf', title: 'Open the compiled PDF', icon: 'file-text', keys: '', run: openPdf, ok: tex && (() => { const r = resultOf(n); return !!(r && r.ok && r.pdf); })(), keywords: 'latex tex pdf output' },
-      { id: 'tex-forward', title: 'Show this line in the PDF', icon: 'arrow-right', keys: 'Ctrl+Alt+J', run: showLineInPdf, ok: tex, keywords: 'latex tex synctex forward search jump pdf' },
+      { id: 'tex-forward', title: 'Show this line in the PDF', icon: 'arrow-right', keys: keyText('Ctrl+Alt+J'), run: showLineInPdf, ok: tex, keywords: 'latex tex synctex forward search jump pdf' },
       { id: 'tex-auto', title: options.compileOnSave ? 'Stop compiling on save' : 'Compile on save', icon: 'play', keys: '', run: () => setOptions({ compileOnSave: !options.compileOnSave }), ok: tex, keywords: 'latex tex auto compile automatic' },
       { id: 'tex-halt', title: options.haltOnError ? 'Compile past errors' : 'Stop compiling at the first error', icon: 'circle-alert', keys: '', run: () => setOptions({ haltOnError: !options.haltOnError }), ok: tex, keywords: 'latex tex halt-on-error' },
       ...ENGINES.map((e) => ({ id: 'tex-engine-' + e, title: 'Compile with ' + ENGINE_LABELS[e], icon: 'play', keys: '', run: () => setOptions({ engine: e }), ok: tex && !program && options.engine !== e, keywords: 'latex tex engine compiler' })),
-      { id: 'tex-suggest', title: 'Suggest a command, citation or label', icon: 'list', keys: 'Ctrl+Space', run: () => src.suggest(), ok: tex && src.codeOn, keywords: 'latex tex complete autocomplete cite ref' },
-      { id: 'tex-fold', title: 'Fold this section or environment', icon: 'chevron-right', keys: 'Ctrl+Shift+[', run: () => src.fold('here'), ok: tex && src.codeOn, keywords: 'latex tex collapse hide' },
-      { id: 'tex-unfold', title: 'Unfold here', icon: 'chevron-down', keys: 'Ctrl+Shift+]', run: () => src.fold('open'), ok: tex && src.codeOn, keywords: 'latex tex expand show' },
-      { id: 'tex-fold-all', title: 'Fold all sections and environments', icon: 'chevron-right', keys: 'Ctrl+Alt+[', run: () => src.fold('all'), ok: tex && src.codeOn, keywords: 'latex tex collapse outline' },
-      { id: 'tex-unfold-all', title: 'Unfold everything', icon: 'chevron-down', keys: 'Ctrl+Alt+]', run: () => src.fold('none'), ok: tex && src.codeOn, keywords: 'latex tex expand' },
+      { id: 'tex-suggest', title: 'Suggest a command, citation or label', icon: 'list', keys: keyText('Ctrl+Space'), run: () => src.suggest(), ok: tex && src.codeOn, keywords: 'latex tex complete autocomplete cite ref' },
+      { id: 'tex-fold', title: 'Fold this section or environment', icon: 'chevron-right', keys: keyText('Ctrl+Shift+['), run: () => src.fold('here'), ok: tex && src.codeOn, keywords: 'latex tex collapse hide' },
+      { id: 'tex-unfold', title: 'Unfold here', icon: 'chevron-down', keys: keyText('Ctrl+Shift+]'), run: () => src.fold('open'), ok: tex && src.codeOn, keywords: 'latex tex expand show' },
+      { id: 'tex-fold-all', title: 'Fold all sections and environments', icon: 'chevron-right', keys: keyText('Ctrl+Alt+['), run: () => src.fold('all'), ok: tex && src.codeOn, keywords: 'latex tex collapse outline' },
+      { id: 'tex-unfold-all', title: 'Unfold everything', icon: 'chevron-down', keys: keyText('Ctrl+Alt+]'), run: () => src.fold('none'), ok: tex && src.codeOn, keywords: 'latex tex expand' },
       { id: 'tex-clean', title: 'Clear build files', icon: 'eraser', keys: '', run: clean, ok: tex, keywords: 'latex tex aux log synctex clean' },
       { id: 'tex-find', title: 'Look for TeX again', icon: 'refresh-cw', keys: '', run: findTex, ok: true, keywords: 'latex miktex texlive install' },
     ];

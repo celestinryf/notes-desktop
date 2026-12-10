@@ -2,6 +2,7 @@
 import * as H from '../shared/helpers.mts';
 import NotesIcons from './icons.js';
 import { escapeHtml } from './text.ts';
+import { primary } from './primary-key.ts';
 
 type PaletteItem = { id: string, title: string, group: string, hint?: string, keys?: string, icon?: string, run: (opts: { newTab?: boolean }) => void };
 
@@ -66,7 +67,7 @@ export const NotesPalette = (function () {
           + (it.hint ? '<span class="palette-hint">' + esc(it.hint) + '</span>' : '')
           + (it.keys ? '<span class="keys">' + esc(it.keys) + '</span>' : '');
         li.addEventListener('mousemove', () => { if (active !== i) { active = i; paint(); } });
-        li.addEventListener('click', (e) => choose(i, { newTab: e.ctrlKey || e.metaKey }));
+        li.addEventListener('click', (e) => choose(i, { newTab: primary(e) }));
         list.append(li);
       });
       paint();
@@ -133,10 +134,10 @@ export const NotesPalette = (function () {
       else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); }
       else if (e.key === 'PageDown') { e.preventDefault(); move(Math.min(8, items.length - 1 - active) || 0); }
       else if (e.key === 'PageUp') { e.preventDefault(); move(-Math.min(8, active)); }
-      else if (e.key === 'Enter') { e.preventDefault(); choose(active, { newTab: e.ctrlKey || e.metaKey }); }
+      else if (e.key === 'Enter') { e.preventDefault(); choose(active, { newTab: primary(e) }); }
       else if (e.key === 'Escape') { e.preventDefault(); close(); }
       else if (e.key === 'Tab') e.preventDefault();
-      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') { e.preventDefault(); close(); }
+      else if (primary(e) && e.key.toLowerCase() === 'p') { e.preventDefault(); close(); }
     });
     dialog.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
     dialog.addEventListener('mousedown', (e) => { if (e.target === dialog) close(); });

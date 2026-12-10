@@ -1,5 +1,6 @@
 import { requireChild } from './pdf-editor.ts';
 import type { PdfComment, PdfController, PdfPoint } from './pdf-editor.ts';
+import { keyText, primary } from './primary-key.ts';
 
 export type PdfCommentOp =
   | { op: 'add', page: number, x: number, y: number, text: string }
@@ -45,11 +46,11 @@ export const NotesPdfComments = (function () {
       box.rows = 4;
       box.setAttribute('aria-label', 'Comment');
       box.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); save(); }
+        if (e.key === 'Enter' && primary(e)) { e.preventDefault(); save(); }
         else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelEdit(); }
       });
       const acts = el('div', 'pdf-comment-acts');
-      acts.append(button('cancel', 'Cancel'), button('save', 'Save', 'Save (Ctrl+Enter)'));
+      acts.append(button('cancel', 'Cancel'), button('save', 'Save', keyText('Save (Ctrl+Enter)')));
       card.append(box, acts);
       return card;
     }

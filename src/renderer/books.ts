@@ -3,6 +3,7 @@ import { state } from './state.ts';
 import { markdownToHtml } from './note-html.ts';
 import * as H from '../shared/helpers.mts';
 import { escapeHtml, ipcErrorText, trashedMessage } from './text.ts';
+import { onWindows } from './platform.ts';
 import { toast } from './toast.ts';
 import { placePopover } from './popover.ts';
 
@@ -244,7 +245,7 @@ export function createBooks({ api, flattenTree, selectNote, selectNoteNow, refre
         const after = await api.notes.trash(id);
         await refresh({ keepEditor: true });
         if (state.current) renderBookStrip(state.current);
-        toast(trashedMessage(page, after, title), after ? { label: 'Undo', run: async () => { await api.notes.restore(id); await refresh({ keepEditor: true }); if (state.current) renderBookStrip(state.current); } } : undefined);
+        toast(trashedMessage(page, after, title, onWindows), after ? { label: 'Undo', run: async () => { await api.notes.restore(id); await refresh({ keepEditor: true }); if (state.current) renderBookStrip(state.current); } } : undefined);
       }
     } catch (err) {
       toast('Could not change the page: ' + (err.message || err));
