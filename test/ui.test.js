@@ -176,6 +176,8 @@ test('showing the window does not create stray notes once notes exist', async ()
 });
 
 test('shortcut labels name the keys of this platform: Cmd and Option on a Mac, Ctrl and Alt elsewhere', async () => {
+  await page.keyboard.press('ControlOrMeta+,');
+  await page.waitForSelector('#settingsDialog[open]');
   const labels = await page.evaluate(() => ({
     newNote: document.getElementById('newNoteBtn').title,
     palettePill: document.querySelector('#paletteBtn .keys').textContent,
@@ -184,6 +186,7 @@ test('shortcut labels name the keys of this platform: Cmd and Option on a Mac, C
     matchCase: document.getElementById('findCaseBtn').title,
     redo: document.querySelector('[data-docx-act="redo"]').title,
     hotkeyPlaceholder: document.getElementById('hotkeyInput').placeholder,
+    hotkeyValue: document.getElementById('hotkeyInput').value,
   }));
   assert.deepEqual(labels, MAC ? {
     newNote: 'New note (Cmd+N)',
@@ -192,7 +195,8 @@ test('shortcut labels name the keys of this platform: Cmd and Option on a Mac, C
     deleteKeys: 'Cmd+Shift+Delete',
     matchCase: 'Match case (Option+C)',
     redo: 'Redo (Cmd+Shift+Z)',
-    hotkeyPlaceholder: 'Ctrl+Alt+N',
+    hotkeyPlaceholder: 'Cmd+Option+N',
+    hotkeyValue: 'Control+Option+Shift+F8',
   } : {
     newNote: 'New note (Ctrl+N)',
     palettePill: 'Ctrl P',
@@ -201,9 +205,12 @@ test('shortcut labels name the keys of this platform: Cmd and Option on a Mac, C
     matchCase: 'Match case (Alt+C)',
     redo: 'Redo (Ctrl+Y)',
     hotkeyPlaceholder: 'Ctrl+Alt+N',
+    hotkeyValue: 'Ctrl+Alt+Shift+F8',
   });
   const html = await page.evaluate(() => document.body.innerHTML);
-  if (MAC) assert.doesNotMatch(html.replace(/id="hotkeyInput"[^>]*>/, ''), /\b(?:Ctrl|Alt)\+/, 'no Windows key names left on a Mac');
+  await page.keyboard.press('Escape');
+  await waitForDom(() => !document.getElementById('settingsDialog').open);
+  if (MAC) assert.doesNotMatch(html, /\b(?:Ctrl|Alt)\+/, 'no Windows key names left on a Mac');
 });
 
 test('rendered editor: ## becomes a heading, lists and checklists render, Markdown round-trips', async () => {

@@ -18,6 +18,7 @@ import { VaultManager } from './vaults.mts';
 import { drawIconBitmap } from './icon.mts';
 import os from 'node:os';
 import * as H from './shared/helpers.mts';
+import { isMacPlatform } from './shared/primary-key.mts';
 import * as convert from './convert.mts';
 import { runWorker } from './run-worker.mts';
 import * as crafts from './craft-host.mts';
@@ -79,6 +80,7 @@ const UPDATE_RETRY_MS = 60 * 1000;
 const LIBRARY_SETTLE_MS = 300;
 const LIBRARY_RETRY_MS = 1000;
 const LIBRARY_UNREADABLE_TRIES = 5;
+const ON_MAC = isMacPlatform(process.platform);
 const HOTKEY_FALLBACKS = ['CommandOrControl+Alt+N', 'CommandOrControl+Shift+Alt+N', 'CommandOrControl+Alt+J', 'CommandOrControl+Alt+F12'];
 import * as Themes from './shared/themes.mts';
 import { TexService } from './tex-service.mts';
@@ -612,7 +614,7 @@ function main() {
 
   function refreshTray() {
     if (!tray) return;
-    const hk = hotkeyState.registered ? H.displayAccelerator(hotkeyState.hotkey) : 'hotkey unavailable';
+    const hk = hotkeyState.registered ? H.displayAccelerator(hotkeyState.hotkey, ON_MAC) : 'hotkey unavailable';
     tray.setToolTip('Notes  (' + hk + ')');
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Show / hide notes', accelerator: hotkeyState.registered ? hotkeyState.hotkey : undefined, click: toggleWindow },
@@ -661,7 +663,7 @@ function main() {
       hotkey: hotkeyState.hotkey,
       hotkeyRegistered: hotkeyState.registered,
       hotkeyFallback: !!hotkeyState.fallback,
-      hotkeyDisplay: H.displayAccelerator(hotkeyState.hotkey),
+      hotkeyDisplay: H.displayAccelerator(hotkeyState.hotkey, ON_MAC),
       platform: process.platform,
       crafts: craftsReady,
       loadError: store.loadError ? String(store.loadError.message || store.loadError) : null,
@@ -1363,12 +1365,12 @@ function main() {
     const before = store.getSettings();
     let error: string | undefined | null = null;
     if (typeof patch.hotkey === 'string' && patch.hotkey !== before.hotkey) {
-      const parsed = H.parseAccelerator(patch.hotkey);
+      const parsed = H.parseAccelerator(patch.hotkey, ON_MAC);
       if (!parsed.ok) { error = parsed.reason; delete patch.hotkey; }
       else {
         const result = registerHotkey(parsed.value);
         if (!result.registered || result.fallback) {
-          error = 'Could not bind ' + H.displayAccelerator(parsed.value) + '. Another app may own it.';
+          error = 'Could not bind ' + H.displayAccelerator(parsed.value, ON_MAC) + '. Another app may own it.';
           registerHotkey(before.hotkey);
           delete patch.hotkey;
         } else patch.hotkey = parsed.value;

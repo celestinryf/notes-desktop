@@ -177,6 +177,28 @@ test('displayAccelerator reads naturally', () => {
   assert.equal(H.displayAccelerator('Control+Shift+F9'), 'Ctrl + Shift + F9');
 });
 
+test('displayAccelerator names the Mac keys on a Mac and keeps the other names elsewhere', () => {
+  assert.equal(H.displayAccelerator('CommandOrControl+Alt+N', true), 'Cmd + Option + N');
+  assert.equal(H.displayAccelerator('Control+Shift+F9', true), 'Control + Shift + F9');
+  assert.equal(H.displayAccelerator('Super+Alt+Space', true), 'Cmd + Option + Space');
+  assert.equal(H.displayAccelerator('Cmd+Option+N', true), 'Cmd + Option + N');
+  assert.equal(H.displayAccelerator('Control+Alt+', true), 'Control + Option + ');
+  assert.equal(H.displayAccelerator('', true), '');
+  assert.equal(H.displayAccelerator(undefined, true), '');
+  assert.equal(H.displayAccelerator('CommandOrControl+Alt+N', false), 'Ctrl + Alt + N');
+});
+
+test('parseAccelerator reads back what a Mac shows and words its advice for the Mac', () => {
+  assert.deepEqual(H.parseAccelerator('Cmd+Option+N', true), { ok: true, value: 'Cmd+Option+N' });
+  assert.deepEqual(H.parseAccelerator('Control+Option+Space', true), { ok: true, value: 'Control+Option+Space' });
+  const display = H.displayAccelerator('CommandOrControl+Alt+N', true).replace(/ /g, '');
+  assert.equal(H.parseAccelerator(display, true).ok, true, 'the shown hotkey parses back');
+  assert.equal(H.parseAccelerator('N', true).reason, 'A hotkey needs at least one modifier and a key, like Cmd+Option+N.');
+  assert.equal(H.parseAccelerator('N', false).reason, 'A hotkey needs at least one modifier and a key, like Ctrl+Alt+N.');
+  assert.match(H.parseAccelerator('Shift+A', true).reason, /^Use Cmd, Control, or Option together with the key/);
+  assert.match(H.parseAccelerator('Shift+A', false).reason, /^Use Ctrl, Alt, or Win together with the key/);
+});
+
 test('markdown export and import round-trip', () => {
   const note = { title: 'Plan', body: 'Step one\n\n- [ ] do it  \n', tags: ['work', 'q4'] };
   const md = H.noteToMarkdown(note);

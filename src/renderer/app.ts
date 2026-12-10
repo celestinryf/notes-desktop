@@ -38,7 +38,7 @@ import { createLocking } from './locking.ts';
 import { createAttachments } from './attachments.ts';
 import { createHistoryDialog } from './history-dialog.ts';
 import { createLibraryDialog, statusSentence } from './library-dialog.ts';
-import { isDeleteKey, keyLetter, keyText, labelShortcuts, primary, primaryInit } from './primary-key.ts';
+import { hotkeyText, isDeleteKey, keyLetter, keyText, labelShortcuts, parseHotkey, primary, primaryInit } from './primary-key.ts';
 import { createWebPageDialog } from './web-page-dialog.ts';
 import { createGithubDialog } from './github-dialog.ts';
 import { createSpeech } from './speech.ts';
@@ -2689,7 +2689,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
   function openSettings(sectionId?: string) {
     const s = settingsNow();
     draft = {};
-    el.hotkeyInput.value = H.displayAccelerator(s.hotkey).replace(/ /g, '');
+    el.hotkeyInput.value = hotkeyText(s.hotkey);
     el.hotkeyError.textContent = '';
     el.themeSelect.value = s.theme;
     renderSchemeGrid();
@@ -2755,7 +2755,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     draft = {};
     if (res.error) {
       el.hotkeyError.textContent = res.error;
-      el.hotkeyInput.value = H.displayAccelerator(res.settings.hotkey).replace(/ /g, '');
+      el.hotkeyInput.value = hotkeyText(res.settings.hotkey);
       syncSettingsDirty();
       el.hotkeyInput.focus();
       return false;
@@ -2998,10 +2998,10 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
   }
 
   function commitHotkey(value: string) {
-    const parsed = H.parseAccelerator(value);
+    const parsed = parseHotkey(value);
     if (!parsed.ok) { el.hotkeyError.textContent = parsed.reason; return; }
     el.hotkeyError.textContent = '';
-    el.hotkeyInput.value = H.displayAccelerator(parsed.value).replace(/ /g, '');
+    el.hotkeyInput.value = hotkeyText(parsed.value);
     setDraft({ hotkey: parsed.value });
   }
 
@@ -3514,14 +3514,14 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
       if (e.key === 'Tab') return;
       e.preventDefault();
       const r = acceleratorFromEvent(e);
-      if (r.partial !== null) { el.hotkeyInput.value = r.partial; return; }
-      el.hotkeyInput.value = r.value;
+      if (r.partial !== null) { el.hotkeyInput.value = hotkeyText(r.partial); return; }
+      el.hotkeyInput.value = hotkeyText(r.value);
       commitHotkey(r.value);
     });
     el.hotkeyInput.addEventListener('blur', () => {
       const v = el.hotkeyInput.value.trim();
-      if (v && !v.endsWith('+') && v !== H.displayAccelerator(draftSettings().hotkey).replace(/ /g, '')) commitHotkey(v);
-      else if (!v || v.endsWith('+')) el.hotkeyInput.value = H.displayAccelerator(draftSettings().hotkey).replace(/ /g, '');
+      if (v && !v.endsWith('+') && v !== hotkeyText(draftSettings().hotkey)) commitHotkey(v);
+      else if (!v || v.endsWith('+')) el.hotkeyInput.value = hotkeyText(draftSettings().hotkey);
     });
     el.themeSelect.addEventListener('change', () => { const theme = el.themeSelect.value; if (theme === 'system' || theme === 'light' || theme === 'dark') setDraft({ theme }); });
     el.fontSizeInput.addEventListener('input', () => {
@@ -3621,7 +3621,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
 
   async function init() {
     NotesIcons.hydrate(document);
-    labelShortcuts(document.body, [el.hotkeyInput]);
+    labelShortcuts(document.body);
     watchBand(shareCaption);
     const [settings, info] = await Promise.all([api.settings.get(), api.app.info()]);
     if (GUEST) document.body.classList.add('pane-guest');
