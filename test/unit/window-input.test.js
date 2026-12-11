@@ -101,3 +101,31 @@ test('property: any run of zoom actions from any start stays inside the limits o
     }
   }
 });
+
+function frames() {
+  const main = { frameTreeNodeId: 1, url: 'file:///notes/index.html', parent: null };
+  const right = { frameTreeNodeId: 2, url: 'file:///notes/index.html?pane=right', parent: main };
+  const word = { frameTreeNodeId: 3, url: 'about:blank', parent: main };
+  const page = { frameTreeNodeId: 4, url: 'notespage://abc/index.html', parent: main };
+  const wordOnRight = { frameTreeNodeId: 5, url: 'about:blank', parent: right };
+  const lookalike = { frameTreeNodeId: 6, url: 'file:///notes/index.html?pane=rightish', parent: main };
+  const deepRight = { frameTreeNodeId: 7, url: 'file:///notes/index.html?pane=right', parent: page };
+  return { main, right, word, page, wordOnRight, lookalike, deepRight };
+}
+
+test('undoGoesToNotes: Notes routes undo for its own page and the right side of a split, and for no focused frame', () => {
+  const f = frames();
+  assert.equal(W.undoGoesToNotes(f.main, f.main), true);
+  assert.equal(W.undoGoesToNotes({ ...f.main }, f.main), true, 'compared by frame id, not by object');
+  assert.equal(W.undoGoesToNotes(f.right, f.main), true);
+  assert.equal(W.undoGoesToNotes(null, f.main), true);
+});
+
+test('undoGoesToNotes: the Word editor, a web page and any other inner frame get the native undo of that frame', () => {
+  const f = frames();
+  assert.equal(W.undoGoesToNotes(f.word, f.main), false, 'the Word editor frame on the left');
+  assert.equal(W.undoGoesToNotes(f.wordOnRight, f.main), false, 'the Word editor frame on the right side');
+  assert.equal(W.undoGoesToNotes(f.page, f.main), false, 'a web page frame');
+  assert.equal(W.undoGoesToNotes(f.lookalike, f.main), false, 'a URL that only starts like the right side');
+  assert.equal(W.undoGoesToNotes(f.deepRight, f.main), false, 'a right-side URL that is not a child of the window');
+});

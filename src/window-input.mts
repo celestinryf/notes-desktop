@@ -7,6 +7,14 @@ const ZOOM_STEP = 0.5;
 type ZoomAction = 'in' | 'out' | 'reset';
 const isZoomAction = (value: unknown): value is ZoomAction => value === 'in' || value === 'out' || value === 'reset';
 
+type FrameNode = { frameTreeNodeId: number, url: string, parent: FrameNode | null };
+const RIGHT_SIDE_URL = /[?&]pane=right(?:[&#]|$)/;
+
+function undoGoesToNotes(frame: FrameNode | null, mainFrame: FrameNode) {
+  if (!frame || frame.frameTreeNodeId === mainFrame.frameTreeNodeId) return true;
+  return !!frame.parent && frame.parent.frameTreeNodeId === mainFrame.frameTreeNodeId && RIGHT_SIDE_URL.test(frame.url);
+}
+
 function zoomAction(input: Electron.Input): ZoomAction | null {
   if (!input || input.type !== 'keyDown') return null;
   if (!(input.control || input.meta) || input.alt) return null;
@@ -118,4 +126,4 @@ function attachContextMenu(webContents: Electron.WebContents, getWindow: () => E
   });
 }
 
-export { zoomAction, nextZoom, applyZoom, isZoomAction, attachZoom, contextMenuTemplate, attachContextMenu, ZOOM_MIN, ZOOM_MAX };
+export { zoomAction, nextZoom, applyZoom, isZoomAction, undoGoesToNotes, attachZoom, contextMenuTemplate, attachContextMenu, ZOOM_MIN, ZOOM_MAX };

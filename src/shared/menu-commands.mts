@@ -46,13 +46,11 @@ function menuCommand(id: string) {
   return found;
 }
 
-const isMenuCommandId = (id: unknown): id is string => typeof id === 'string' && MENU_COMMAND_LIST.some((c) => c.id === id);
-
 const ACCELERATOR_PARTS: Record<string, string> = { Cmd: 'Command', Option: 'Alt', Control: 'Control', Shift: 'Shift' };
 
 function macAccelerator(keys: string) {
   return shortcutText(keys, true).split('+').map((part) => ACCELERATOR_PARTS[part] ?? part).join('+');
 }
 
-export { MENU_COMMANDS, MENU_COMMAND_LIST, isMenuCommandId, macAccelerator, menuCommand };
+export { MENU_COMMANDS, MENU_COMMAND_LIST, macAccelerator, menuCommand };
 export type { MenuCommand, MenuEntry, MenuSection };

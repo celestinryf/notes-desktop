@@ -1,7 +1,9 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { MENU_COMMANDS, MENU_COMMAND_LIST, isMenuCommandId, macAccelerator, menuCommand } = require('../../src/shared/menu-commands.mts');
+const fs = require('fs');
+const path = require('path');
+const { MENU_COMMANDS, MENU_COMMAND_LIST, macAccelerator, menuCommand } = require('../../src/shared/menu-commands.mts');
 
 const ELECTRON_MODIFIERS = new Set(['Command', 'Control', 'Alt', 'Shift']);
 
@@ -50,9 +52,11 @@ test('menuCommand finds a command by id and refuses an unknown one', () => {
   assert.throws(() => menuCommand('no-such-command'), /No menu command "no-such-command"/);
 });
 
-test('isMenuCommandId accepts only the ids in the table', () => {
-  for (const c of MENU_COMMAND_LIST) assert.equal(isMenuCommandId(c.id), true, c.id);
-  for (const value of ['', 'New note', 'separator', 'toString', 'constructor', null, undefined, 7, {}, ['new-note']]) assert.equal(isMenuCommandId(value), false, String(value));
+test('the More menu shows the same Print shortcut as the menu bar', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'renderer', 'index.html'), 'utf8');
+  const printKeys = /id="printBtn"[^>]*>.*?<span class="keys">([^<]+)<\/span>/.exec(html);
+  assert.ok(printKeys, 'the Print item in index.html shows its keys');
+  assert.equal(printKeys[1], menuCommand('printBtn').keys);
 });
 
 test('macAccelerator writes each shortcut the way Electron reads it on a Mac', () => {

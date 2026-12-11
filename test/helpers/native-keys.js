@@ -103,7 +103,7 @@ async function observe(app, page) {
     matchCase: document.getElementById('findCaseBtn').getAttribute('aria-pressed') === 'true',
     searchText: document.getElementById('searchInput').value,
     bodyText: (document.querySelector('#richEditor .ProseMirror') || {}).textContent || '',
-    paletteOpen: document.getElementById('palette').open,
+    sourceShown: !document.getElementById('bodyInput').classList.contains('hidden'),
   }));
   return Object.assign(win, dom);
 }
@@ -260,11 +260,11 @@ const CASES = [
     cleanup: (ctx) => closeDialogs(ctx.page),
   },
   {
-    name: 'P opens the command palette and leaves it open',
+    name: 'E switches between source and rendered view once, so the page and the menu never both toggle it',
     setup: (ctx) => ensureNote(ctx.page),
-    key: 'p',
-    check: (obs) => stays(obs).concat(obs.paletteOpen ? [] : ['the palette is not open']),
-    cleanup: (ctx) => closeDialogs(ctx.page),
+    key: 'e',
+    check: (obs, before) => stays(obs).concat(obs.sourceShown !== before.sourceShown ? [] : ['the view did not switch, or switched twice']),
+    cleanup: (ctx) => ctx.page.keyboard.press('ControlOrMeta+e'),
   },
   {
     name: 'Z undoes one typing step in the note body, not two',

@@ -1774,7 +1774,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
   }
 
   const focusInPeer = () => !GUEST && !!tabs.frame && document.activeElement === tabs.frame;
-  function runEditCommand(cmd: 'undo' | 'redo') {
+  function runEditCommand(cmd: MainEventArgs<'editCommand'>[0]) {
     if (focusInPeer()) { toPeer({ type: 'event', name: 'editCommand', args: [cmd] }); return; }
     if (state.rich && !state.sourceMode && el.richEditor.contains(document.activeElement)) state.rich.editor.chain().focus()[cmd === 'redo' ? 'redo' : 'undo']().run();
     else if (!src.undoRedo(cmd)) document.execCommand(cmd === 'redo' ? 'redo' : 'undo');
@@ -3029,8 +3029,8 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     runMenuCommandHere(id);
   }
   function runMenuCommandHere(id: string) {
-    if (GUEST && LEFT_SIDE_COMMANDS.has(id)) { toPeer({ type: 'menuCommand', id }); return; }
     if (dialogOpen()) return;
+    if (GUEST && LEFT_SIDE_COMMANDS.has(id)) { toPeer({ type: 'menuCommand', id }); return; }
     const command = allCommands().find((c) => c.id === id);
     if (command && command.ok) command.run();
   }
@@ -3076,7 +3076,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
       cmd('save-version', 'Go to', 'Save a version now', 'save', '', () => library.saveVersionNow(), !GUEST && !!library.statusNow()?.enabled, 'git commit history snapshot'),
       cmd('notes-folder', 'Go to', 'Show the notes folder', 'folder-open', '', showNotesFolder, !!(state.info && state.info.homeVaultId), 'folder files explorer location markdown disk'),
       fromButton(el.pinBtn, 'This note', { title: state.current && state.current.pinned ? 'Unpin' : 'Pin to the top', keys: keyText('Ctrl+D') }),
-      fromButton(el.sourceBtn, 'This note', { title: state.sourceMode ? 'Show the rendered view' : 'Show Markdown source', keys: keyText(menuCommand('sourceBtn').keys) }),
+      cmd('sourceBtn', 'This note', state.sourceMode ? 'Show the rendered view' : 'Show Markdown source', 'code-xml', keyText(menuCommand('sourceBtn').keys), toggleSource, noteOpen && !el.sourceBtn.classList.contains('hidden')),
       fromMenu('save', 'This note', 'save', saveNow, noteOpen, 'write disk keep'),
       cmd('link', 'This note', 'Link the selected text', 'link', keyText('Ctrl+K'), () => links.open(), noteOpen && !!state.rich && !state.sourceMode && !src.codeOn, 'url web address note reference'),
       cmd('open-link', 'This note', 'Open link at caret', 'external-link', keyText('Alt+Enter'), openLinkAtCaret, noteOpen && !!state.rich && !state.sourceMode, 'follow wikilink'),
@@ -3107,7 +3107,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
       fromMenu('close-tab', 'View', 'x', () => closeTab(tabs.at), tabs.ids.length > 0),
       fromMenu('zoom-in', 'View', 'zoom-in', () => api.app.zoom('in'), true, 'bigger larger text size'),
       fromMenu('zoom-out', 'View', 'zoom-out', () => api.app.zoom('out'), true, 'smaller text size'),
-      fromMenu('zoom-reset', 'View', 'search', () => api.app.zoom('reset'), true, 'zoom 100% reset text size'),
+      fromMenu('zoom-reset', 'View', 'scan', () => api.app.zoom('reset'), true, 'zoom 100% reset text size'),
       cmd('theme', 'View', effectiveTheme() === 'dark' ? 'Switch to light' : 'Switch to dark', 'sun-moon', keyText('Ctrl+Shift+L'), () => updateSettings({ theme: effectiveTheme() === 'dark' ? 'light' : 'dark' }), true, 'theme dark light mode'),
       ...(['all', 'pinned', 'reminders', 'trash'] as const).map((v) => cmd('go-' + v, 'Go to', { all: 'All notes', pinned: 'Pinned', reminders: 'Reminders', trash: 'Trash' }[v], { all: 'notebook-text', pinned: 'star', reminders: 'bell', trash: 'trash-2' }[v], '', () => setView(v), !GUEST)),
       ...flattenTree(state.tree).map((f) => cmd('folder-' + f.id, 'Go to', (f.book ? 'Book: ' : 'Folder: ') + f.name, f.book ? 'book-open' : 'folder', '', () => setView('folder', f.id), !GUEST)),

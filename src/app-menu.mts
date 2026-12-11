@@ -2,7 +2,7 @@ import { MENU_COMMANDS, macAccelerator } from './shared/menu-commands.mts';
 import type { MenuEntry } from './shared/menu-commands.mts';
 
 type MenuTemplate = Electron.MenuItemConstructorOptions[];
-type EditCommand = 'undo' | 'redo';
+type EditCommand = MainEvents['app:editCommand'][0];
 type AppMenuOptions = { platform: NodeJS.Platform, appName: string, devTools: boolean, hide: () => void, run: (id: string) => void, edit: (command: EditCommand) => void };
 type MenuApi = { buildFromTemplate: (template: MenuTemplate) => Electron.Menu, setApplicationMenu: (menu: Electron.Menu | null) => void };
 

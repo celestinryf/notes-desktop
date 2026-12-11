@@ -393,7 +393,6 @@ function main() {
     clearTimeout(zoomSaveTimer);
     zoomSaveTimer = setTimeout(() => { if (store.settings.zoomLevel === level) return; try { store.setSettings({ zoomLevel: level }); } catch (err) { console.error('[zoom] the zoom level could not be saved:', err); } }, 400);
   };
-  const pageFramesOf = new WeakMap<Electron.WebContents, Set<number>>();
 
   function createWindow() {
     const w = new BrowserWindow({
@@ -472,7 +471,6 @@ function main() {
       if (H.isOpenableLink(url)) shell.openExternal(url);
     });
     const foreignFrames = new Set<number>();
-    pageFramesOf.set(w.webContents, foreignFrames);
     w.webContents.on('will-frame-navigate', (e) => {
       if (e.isMainFrame) return;
       const verdict = pages.frameNavigation(e.url, e.frame, foreignFrames);
@@ -1540,10 +1538,9 @@ function main() {
     const under = windowUnderMenu();
     if (!under) return;
     const contents = under.webContents;
-    const frame = contents.focusedFrame;
-    const pageFrames = pageFramesOf.get(contents);
-    if (frame && pageFrames && pages.isForeignFrame(frame, pageFrames)) { if (command === 'redo') contents.redo(); else contents.undo(); return; }
-    contents.send('app:editCommand', command);
+    if (windowInput.undoGoesToNotes(contents.focusedFrame, contents.mainFrame)) contents.send('app:editCommand', command);
+    else if (command === 'redo') contents.redo();
+    else contents.undo();
   }
   handle('app:zoom', (e, action) => (windowInput.isZoomAction(action) ? windowInput.applyZoom(e.sender, action, rememberZoom) : e.sender.getZoomLevel()));
   function requestNewNote() {

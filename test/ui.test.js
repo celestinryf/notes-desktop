@@ -3413,10 +3413,6 @@ test('a web page shortcut shows a page served on this computer, says when nothin
   }
 });
 
-test('no renderer errors were logged during the run', () => {
-  assert.deepEqual(rendererErrors, []);
-});
-
 const sendMenuCommand = (id) => app.evaluate(({ BrowserWindow }, i) => BrowserWindow.getAllWindows()[0].webContents.send('app:menuCommand', i), id);
 const tabCountIn = (frame) => frame.evaluate(() => document.querySelectorAll('#tabList .tab').length);
 const mainZoom = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomLevel());
@@ -3577,4 +3573,45 @@ test('macOS menu bar: File, Edit and View hold Notes commands with Mac shortcuts
     await page.fill('#searchInput', '').catch(() => {});
     await closeExtraTabs(tabs);
   }
+});
+
+test('menu commands: Switch between source and rendered view works while its toolbar button is folded into More', async () => {
+  await page.keyboard.press('ControlOrMeta+n');
+  await page.waitForSelector('#titleInput');
+  await page.fill('#titleInput', 'Folded source note');
+  const sourceShown = () => page.evaluate(() => !document.getElementById('bodyInput').classList.contains('hidden'));
+  const wasSource = await sourceShown();
+  await page.evaluate(() => document.getElementById('sourceBtn').classList.add('is-folded'));
+  try {
+    await sendMenuCommand('sourceBtn');
+    await waitFor('the view switched with the button folded', async () => (await sourceShown()) !== wasSource);
+  } finally {
+    await page.evaluate(() => document.getElementById('sourceBtn').classList.remove('is-folded'));
+    if ((await sourceShown()) !== wasSource) await page.click('#sourceBtn');
+  }
+});
+
+test('macOS menu bar: Edit > Undo in an inner frame of Notes, like the Word editor, undoes in that frame', { skip: !MAC && 'the menu bar is macOS only' }, async () => {
+  await page.evaluate(() => {
+    const f = document.createElement('iframe');
+    f.id = 'menuUndoFrame';
+    document.body.append(f);
+    f.contentDocument.body.contentEditable = 'true';
+    f.contentDocument.body.textContent = '';
+  });
+  try {
+    await page.focus('#menuUndoFrame');
+    await page.evaluate(() => document.getElementById('menuUndoFrame').contentDocument.body.focus());
+    await page.keyboard.type('typed in the frame');
+    await waitFor('the frame holds the typing', async () => (await page.evaluate(() => document.getElementById('menuUndoFrame').contentDocument.body.textContent)) === 'typed in the frame');
+    await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('undo').click());
+    await waitFor('Edit > Undo undid the typing in the frame', async () => (await page.evaluate(() => document.getElementById('menuUndoFrame').contentDocument.body.textContent)) === '', 6000,
+      () => page.evaluate(() => document.getElementById('menuUndoFrame').contentDocument.body.textContent));
+  } finally {
+    await page.evaluate(() => document.getElementById('menuUndoFrame')?.remove());
+  }
+});
+
+test('no renderer errors were logged during the run', () => {
+  assert.deepEqual(rendererErrors, []);
 });
