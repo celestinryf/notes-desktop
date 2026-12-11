@@ -102,6 +102,8 @@ async function observe(app, page) {
     findOpen: !document.getElementById('findBar').classList.contains('hidden'),
     matchCase: document.getElementById('findCaseBtn').getAttribute('aria-pressed') === 'true',
     searchText: document.getElementById('searchInput').value,
+    bodyText: (document.querySelector('#richEditor .ProseMirror') || {}).textContent || '',
+    paletteOpen: document.getElementById('palette').open,
   }));
   return Object.assign(win, dom);
 }
@@ -114,6 +116,15 @@ async function newNoteWithText(page, text) {
 
 async function ensureNote(page) {
   if (!(await page.isVisible('#titleInput'))) await newNoteWithText(page, 'Keys note');
+}
+
+async function typeTwoStepsInBody(page) {
+  await newNoteWithText(page, 'Undo note');
+  await page.click('#richEditor .ProseMirror');
+  await page.keyboard.type('first');
+  await sleep(1200);
+  await page.keyboard.type(' second');
+  await waitUntil('both steps are in the body', async () => (await page.textContent('#richEditor .ProseMirror')) === 'first second');
 }
 
 async function openSettings(page) {
@@ -232,7 +243,34 @@ const CASES = [
       await waitUntil('a second tab', async () => (await ctx.page.locator('#tabList .tab').count()) >= 2);
     },
     key: 'w',
-    check: (obs, before) => stays(obs).concat(obs.tabs < before.tabs ? [] : ['the tab stayed open (' + before.tabs + ' -> ' + obs.tabs + ')']),
+    check: (obs, before) => stays(obs).concat(obs.tabs === before.tabs - 1 ? [] : ['one tab should close (' + before.tabs + ' -> ' + obs.tabs + ')']),
+  },
+  {
+    name: 'T opens exactly one tab, so the page and the menu never both run it',
+    setup: (ctx) => ensureNote(ctx.page),
+    key: 't',
+    check: (obs, before) => stays(obs).concat(obs.tabs === before.tabs + 1 ? [] : ['one tab should open (' + before.tabs + ' -> ' + obs.tabs + ')']),
+    cleanup: (ctx) => ctx.page.keyboard.press('ControlOrMeta+w'),
+  },
+  {
+    name: 'T in the settings dialog opens no tab, from the page or the menu',
+    setup: (ctx) => openSettings(ctx.page),
+    key: 't',
+    check: (obs, before) => stays(obs).concat(obs.tabs === before.tabs ? [] : ['a tab opened behind the dialog (' + before.tabs + ' -> ' + obs.tabs + ')']),
+    cleanup: (ctx) => closeDialogs(ctx.page),
+  },
+  {
+    name: 'P opens the command palette and leaves it open',
+    setup: (ctx) => ensureNote(ctx.page),
+    key: 'p',
+    check: (obs) => stays(obs).concat(obs.paletteOpen ? [] : ['the palette is not open']),
+    cleanup: (ctx) => closeDialogs(ctx.page),
+  },
+  {
+    name: 'Z undoes one typing step in the note body, not two',
+    setup: (ctx) => typeTwoStepsInBody(ctx.page),
+    key: 'z',
+    check: (obs) => stays(obs).concat(obs.bodyText === 'first' ? [] : ['the body holds ' + JSON.stringify(obs.bodyText)]),
   },
   {
     name: 'select all and copy still work in a text box',

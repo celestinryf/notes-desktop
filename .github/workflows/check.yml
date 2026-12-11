@@ -100,12 +100,15 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Screens of this branch on macOS
-        run: pnpm shots --scene "$SCENES" --theme light --out "$RUNNER_TEMP/mac-shots/after"
+        run: |
+          pnpm shots --scene "$SCENES" --theme light --out "$RUNNER_TEMP/mac-shots/after"
+          node scripts/mac-menu-shots.js "$RUNNER_TEMP/mac-shots/after"
       - name: Screens of the base branch on macOS
         run: |
           git checkout --force ${{ github.event.pull_request.base.sha }} -- .
           pnpm install --frozen-lockfile
           pnpm shots --scene "$SCENES" --theme light --out "$RUNNER_TEMP/mac-shots/before"
+          node scripts/mac-menu-shots.js "$RUNNER_TEMP/mac-shots/before"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
