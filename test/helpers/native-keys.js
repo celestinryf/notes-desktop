@@ -105,12 +105,9 @@ async function observe(app, page) {
     findOpen: !document.getElementById('findBar').classList.contains('hidden'),
     matchCase: document.getElementById('findCaseBtn').getAttribute('aria-pressed') === 'true',
     searchText: document.getElementById('searchInput').value,
-<<<<<<< HEAD
     bodyText: (document.querySelector('#richEditor .ProseMirror') || {}).textContent || '',
     sourceShown: !document.getElementById('bodyInput').classList.contains('hidden'),
-=======
     trashCount: Number(document.getElementById('countTrash').textContent) || 0,
->>>>>>> 70c56bf (feat(mac): send trashed file notes to the macOS Trash, and Cmd+Backspace trashes)
   }));
   return Object.assign(win, dom);
 }
@@ -125,7 +122,6 @@ async function ensureNote(page) {
   if (!(await page.isVisible('#titleInput'))) await newNoteWithText(page, 'Keys note');
 }
 
-<<<<<<< HEAD
 async function typeTwoStepsInBody(page) {
   await newNoteWithText(page, 'Undo note');
   await page.click('#richEditor .ProseMirror');
@@ -133,11 +129,11 @@ async function typeTwoStepsInBody(page) {
   await sleep(1200);
   await page.keyboard.type(' second');
   await waitUntil('both steps are in the body', async () => (await page.textContent('#richEditor .ProseMirror')) === 'first second');
-=======
+}
+
 async function noteOutsideTextBoxes(ctx) {
   await newNoteWithText(ctx.page, 'Trash by key');
   await ctx.page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
->>>>>>> 70c56bf (feat(mac): send trashed file notes to the macOS Trash, and Cmd+Backspace trashes)
 }
 
 async function openSettings(page) {
