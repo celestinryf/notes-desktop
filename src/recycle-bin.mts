@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as F from './files.mts';
+import { isWindowsBinPath } from './shared/helpers.mts';
 
 type Recycled = { recycled: false } | { recycled: true, from: string, binPath: string | null };
 type BinRecord = { original: string, deletedAt: number };
@@ -37,7 +38,7 @@ function readBinRecord(file: string): BinRecord | null {
 
 function binRecordOf(binPath: string) {
   const name = path.basename(binPath);
-  return /^\$R/i.test(name) ? path.join(path.dirname(binPath), '$I' + name.slice(2)) : null;
+  return isWindowsBinPath(binPath) && /^\$R/i.test(name) ? path.join(path.dirname(binPath), '$I' + name.slice(2)) : null;
 }
 
 function macTrashDir(filePath: string, host: BinHost) {
@@ -47,11 +48,11 @@ function macTrashDir(filePath: string, host: BinHost) {
 
 function findInMacTrash(dir: string, filePath: string, before: fs.Stats) {
   const ext = path.extname(filePath);
-  const stem = path.basename(filePath, ext);
+  const stem = path.basename(filePath, ext).normalize('NFC');
   let best: { file: string, changedAt: number } | null = null;
   for (const name of readDir(dir)) {
     if (path.extname(name) !== ext) continue;
-    const nameStem = path.basename(name, ext);
+    const nameStem = path.basename(name, ext).normalize('NFC');
     if (nameStem !== stem && !nameStem.startsWith(stem + ' ')) continue;
     const file = path.join(dir, name);
     let st: fs.Stats;
@@ -110,7 +111,7 @@ function restoreFromBin(binPath: string, to: string) {
 }
 
 function binReachable(binPath: string) {
-  try { fs.readdirSync(path.dirname(binPath)); return true; } catch (_) { return false; }
+  try { fs.opendirSync(path.dirname(binPath)).closeSync(); return true; } catch (_) { return false; }
 }
 
 function removeFromBin(binPath: string) {

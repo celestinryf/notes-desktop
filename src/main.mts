@@ -179,7 +179,8 @@ function main() {
     linkedFiles: () => store.textFilesOutsideHome(),
     keptOut: () => store.keptOutOfHistory(),
     discardFile: async (absPath) => {
-      if (USE_RECYCLE_BIN && systemBinOf(process.platform)) { try { await shell.trashItem(absPath); return; } catch (err) { console.error('[git] the file could not go to the ' + systemBinOf(process.platform) + ', so it is deleted:', err); } }
+      const bin = USE_RECYCLE_BIN ? systemBinOf(process.platform) : null;
+      if (bin) { try { await shell.trashItem(absPath); return; } catch (err) { console.error('[git] the file could not go to the ' + bin + ', so it is deleted:', err); } }
       fs.rmSync(absPath, { force: true });
     },
     onPulled: async (pulled) => {

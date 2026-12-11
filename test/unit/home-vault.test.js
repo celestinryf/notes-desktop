@@ -287,3 +287,22 @@ test('on a Mac a note whose file went to the Trash comes back from it, and is fo
   assert.equal(store.forgetEmptiedBin(), 1);
   assert.ok(!store.get(n.id));
 });
+
+test('on a Mac, restoring from a Trash Notes may no longer open says so, and keeps the note in the trash', { skip: process.platform !== 'darwin' && 'the Trash paths are macOS paths' }, () => {
+  const { store } = homeStore();
+  const trash = path.join(tmpDir('notes-home-trash-'), '.Trash');
+  fs.mkdirSync(trash);
+  const n = store.create({ title: 'Locked away', body: 'x' });
+  const from = n.filePath;
+  const binPath = path.join(trash, 'Locked away.md');
+  fs.renameSync(from, binPath);
+  store.trash(n.id, { recycled: true, from, binPath });
+  fs.chmodSync(trash, 0o000);
+  try {
+    assert.throws(() => store.restore(n.id), (err) => err.code === 'EACCES' && /cannot open the Trash/.test(err.message));
+    assert.ok(store.get(n.id).trashedAt);
+    assert.equal(store.forgetEmptiedBin(), 0, 'a Trash Notes cannot open is not an emptied one');
+  } finally {
+    fs.chmodSync(trash, 0o755);
+  }
+});

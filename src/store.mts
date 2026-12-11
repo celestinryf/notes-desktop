@@ -2290,7 +2290,10 @@ class Store {
     if (!note || !note.trashedAt) return note;
     const v = note.vaultId ? this.getVault(note.vaultId) : null;
     const inBin = !!note.filePath && H.isRecycleBinPath(note.filePath);
-    if (inBin && note.filePath && !fs.existsSync(note.filePath)) throw Object.assign(new Error('This note is no longer in the ' + BIN_NAME + '.'), { code: 'EGONE' });
+    if (inBin && note.filePath && !fs.existsSync(note.filePath)) {
+      if (!binReachable(note.filePath)) throw Object.assign(new Error('Notes cannot open the ' + BIN_NAME + ' right now, so it cannot bring this note back.'), { code: 'EACCES' });
+      throw Object.assign(new Error('This note is no longer in the ' + BIN_NAME + '.'), { code: 'EGONE' });
+    }
     const origin = note.trashedFrom || (v && note.filePath ? path.join(v.path, path.basename(note.filePath)) : null);
     if (note.vaultId && note.filePath && origin && fs.existsSync(note.filePath) && (inBin || /[\\/]\.trash[\\/]/.test(note.filePath))) {
       const dir = path.dirname(origin);
@@ -2349,7 +2352,16 @@ class Store {
   }
 
   forgetEmptiedBin() {
-    const gone = this.notes.filter((n) => n.trashedAt && n.filePath && H.isRecycleBinPath(n.filePath) && binReachable(n.filePath) && !fs.existsSync(n.filePath) && !this._restoredInExplorer(n)).map((n) => n.id);
+    const reachable = new Map<string, boolean>();
+    const binOpens = (file: string) => {
+      const dir = path.dirname(file);
+      const known = reachable.get(dir);
+      if (known !== undefined) return known;
+      const now = binReachable(file);
+      reachable.set(dir, now);
+      return now;
+    };
+    const gone = this.notes.filter((n) => n.trashedAt && n.filePath && H.isRecycleBinPath(n.filePath) && !fs.existsSync(n.filePath) && binOpens(n.filePath) && !this._restoredInExplorer(n)).map((n) => n.id);
     return gone.length ? this._drop(gone) : 0;
   }
 

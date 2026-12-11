@@ -62,6 +62,8 @@ test('binRecordOf names the Windows $I record of a $R file, and nothing for a Ma
   assert.equal(binRecordOf(path.join('C:\\$Recycle.Bin\\S-1', '$RAB12.md')), path.join('C:\\$Recycle.Bin\\S-1', '$IAB12.md'));
   assert.equal(binRecordOf('/Users/ana/.Trash/Plan.md'), null);
   assert.equal(binRecordOf('/Users/ana/.Trash/$Plan.md'), null);
+  assert.equal(binRecordOf('/Users/ana/.Trash/$Rent.md'), null, 'a Mac file named like a Windows bin file has no record');
+  assert.equal(binRecordOf(path.join('C:\\Notes', '$Rent.md')), null, 'outside the Recycle Bin a $R name is just a name');
 });
 
 test('recycle on a Mac: the file goes to the Trash and Notes knows where it landed', async () => {
@@ -151,10 +153,48 @@ test('restoreFromBin and removeFromBin work on a Mac Trash file, which has no $I
   } finally { s.cleanup(); }
 });
 
-test('binReachable is true only while the bin folder can be read', () => {
+test('binReachable is true only while the bin folder can be opened', () => {
   const s = macSetup();
   try {
     assert.equal(binReachable(path.join(s.trash, 'Plan.md')), true);
     assert.equal(binReachable(path.join(s.root, 'gone', 'Plan.md')), false);
+  } finally { s.cleanup(); }
+});
+
+test('binReachable is false for a bin folder this user may not read, as with a Trash behind Full Disk Access', { skip: process.platform === 'win32' && 'folder modes do not block reading on Windows' }, () => {
+  const s = macSetup();
+  try {
+    fs.chmodSync(s.trash, 0o000);
+    assert.equal(binReachable(path.join(s.trash, 'Plan.md')), false);
+  } finally {
+    fs.chmodSync(s.trash, 0o755);
+    s.cleanup();
+  }
+});
+
+test('findInMacTrash takes the match the Trash changed last when two look the same', async () => {
+  const s = macSetup();
+  try {
+    const when = new Date('2026-12-01T10:00:00Z');
+    const original = write(path.join(s.vault, 'Plan.md'), 'plan text', when);
+    const before = fs.statSync(original);
+    write(path.join(s.trash, 'Plan 1.md'), 'plan text', when);
+    await new Promise((r) => setTimeout(r, 50));
+    write(path.join(s.trash, 'Plan 2.md'), 'plan text', when);
+    assert.equal(findInMacTrash(s.trash, original, before), path.join(s.trash, 'Plan 2.md'));
+  } finally { s.cleanup(); }
+});
+
+test('findInMacTrash matches a name the Trash lists in decomposed form', () => {
+  const s = macSetup();
+  try {
+    const when = new Date('2026-12-01T10:00:00Z');
+    const original = write(path.join(s.vault, 'Caf\u00e9.md'), 'menu', when);
+    const before = fs.statSync(original);
+    const decomposed = path.join(s.trash, 'Cafe\u0301 2.md');
+    write(decomposed, 'menu', when);
+    const found = findInMacTrash(s.trash, original, before);
+    assert.ok(found, 'found the decomposed name');
+    assert.equal(path.basename(found).normalize('NFC'), 'Caf\u00e9 2.md');
   } finally { s.cleanup(); }
 });

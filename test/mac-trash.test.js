@@ -37,6 +37,8 @@ test('a file note trashed on a Mac goes to the macOS Trash, and Notes either bri
   const toast = await ctx.page.textContent('#toast');
   await waitUntil('the file left the notes folder', () => !fs.existsSync(file), 10000);
   const trashed = noteNow();
+  const trashReadable = (() => { try { fs.readdirSync(path.join(os.homedir(), '.Trash')); return true; } catch (_) { return false; } })();
+  assert.equal(!!trashed, trashReadable, trashReadable ? 'the Trash can be read, so Notes must find the file there' : 'the Trash cannot be read, so Notes must say where the file went');
 
   if (trashed) {
     assert.match(toast, /^Moved "Trash test \d+" to the Trash/);
