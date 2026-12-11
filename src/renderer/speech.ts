@@ -6,13 +6,19 @@ import { toast } from './toast.ts';
 import { setActivity } from './activity.ts';
 import { focusBody } from './editor-view.ts';
 import { keyText } from './primary-key.ts';
+import { onMac } from './platform.ts';
 
 const { isViewerOnlyFile, isNonMarkdownFile } = H;
+
+const WINDOWS_DICTATION_STARTED = 'Windows dictation opened: speak now. Say "stop dictating" or press Win+H to finish.';
+const MAC_DICTATION_STARTED = 'Mac dictation: speak once the microphone shows. It stops after a pause, or press your Dictation shortcut.';
+const MAC_DICTATION_HELP = 'Dictation uses the dictation built into macOS (the same as Start Dictation in the Edit menu): choose Dictate in a note’s More menu, or press Cmd+Shift+D with the cursor in a note, then speak. The first time, macOS asks to turn Dictation on.';
 
 interface SpeechDeps { api: NotesApi }
 
 export function createSpeech({ api }: SpeechDeps) {
   const tts: { active: boolean, queue: string[], index: number } = { active: false, queue: [], index: 0 };
+  if (onMac) el.dictationHelp.textContent = MAC_DICTATION_HELP;
 
   function selectedTextForSpeech() {
     if (state.sourceMode) {
@@ -98,7 +104,7 @@ export function createSpeech({ api }: SpeechDeps) {
     focusBody();
     const res = await api.app.dictate();
     if (!res.ok) toast(res.error || 'Dictation could not start.');
-    else toast('Windows dictation opened: speak now. Say "stop dictating" or press Win+H to finish.');
+    else toast(res.method === 'macos-dictation' ? MAC_DICTATION_STARTED : WINDOWS_DICTATION_STARTED);
   }
 
   return { tts, stopReadAloud, toggleReadAloud, populateVoices, startDictation };

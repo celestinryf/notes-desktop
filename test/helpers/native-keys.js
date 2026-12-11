@@ -48,7 +48,7 @@ function pressNative(pid, key, mods = {}) {
   execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
-async function launchNotes() {
+async function launchNotes(envOverrides = {}) {
   const { ALL_HINTS } = await import('../../src/renderer/hints.ts');
   const dataDir = tmpDir('notes-keys-');
   fs.writeFileSync(path.join(dataDir, 'notes.json'), JSON.stringify({ settings: { hotkey: 'Control+Alt+Shift+F7', openAtLogin: false, theme: 'light', gitEnabled: false, hintsShown: ALL_HINTS }, notes: [] }));
@@ -58,7 +58,7 @@ async function launchNotes() {
     env: Object.assign({}, process.env, {
       NOTES_APP_DATA_DIR: dataDir, NOTES_APP_NO_LOGIN_ITEM: '1', NOTES_APP_DRY_SPEECH: '1', NOTES_APP_DRY_PRINT: '1', NOTES_APP_DRY_NOTIFY: '1',
       NOTES_APP_DRY_DICTATE: '1', NOTES_APP_DRY_TERMINAL: '1', NOTES_APP_NO_CRAFTS: '1', NOTES_APP_NO_RECYCLE_BIN: '1',
-    }),
+    }, envOverrides),
   });
   const page = await app.firstWindow();
   await page.waitForSelector('#app');
@@ -271,4 +271,4 @@ async function runCase(ctx, c) {
   return { failures, before, after };
 }
 
-module.exports = { launchNotes, CASES, runCase };
+module.exports = { launchNotes, focusMainWindow, ensureNote, waitUntil, CASES, runCase };

@@ -63,6 +63,18 @@ jobs:
       - name: Real keystrokes reach Notes, not the app menu
         run: pnpm test:keys
         timeout-minutes: 10
+      - name: Dictate starts the dictation built into macOS
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/dictation"
+          DICTATION_SHOTS="$RUNNER_TEMP/dictation" pnpm test:dictation
+        timeout-minutes: 5
+      - uses: actions/upload-artifact@v7
+        if: always() && runner.os == 'macOS'
+        with:
+          name: mac-dictation
+          path: ${{ runner.temp }}/dictation
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
