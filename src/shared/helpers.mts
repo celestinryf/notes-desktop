@@ -722,7 +722,10 @@ function gitErrorText(raw: string | null) {
   return { text: known ? known[1] : /^(push|sync) failed/.test(raw) ? 'The sync failed.' : 'History could not save a version.', details: raw };
 }
 
-const isRecycleBinPath = (p: string | null | undefined) => !!p && /^[a-z]:[\\/]\$recycle\.bin[\\/]/i.test(p);
+const WINDOWS_BIN = /^[a-z]:[\\/]\$recycle\.bin[\\/]/i;
+const MAC_TRASH = /^\/(?:.+\/)?(?:\.Trash|\.Trashes\/\d+)\/[^/]+$/;
+const isWindowsBinPath = (p: string | null | undefined) => !!p && WINDOWS_BIN.test(p);
+const isRecycleBinPath = (p: string | null | undefined) => !!p && (WINDOWS_BIN.test(p) || MAC_TRASH.test(p));
 const isLinkedFile = (n: { vaultId: string | null, filePath: string | null }) => !n.vaultId && !!n.filePath;
 
 const tenths = (n: number) => Math.round(n * 10) / 10;
@@ -732,7 +735,7 @@ const msSince = (start: number) => tenths(performance.now() - start);
 export type { FrontMatterBlock };
 export {
   splitFrontMatter, readFrontMatter, frontMatterText, YAML_KEY_LINE,
-  isObjectLike, isRecord, GITHUB_CANCELLED, validRepoName, repoNameProblem, isGitHubHttps, githubButtonLabel, accountSentence, isAuthFailure, stringItems, tenths, traceClock, msSince, isRecycleBinPath, isLinkedFile, isOpenableLink, gitErrorText, isLinkedNotice,
+  isObjectLike, isRecord, GITHUB_CANCELLED, validRepoName, repoNameProblem, isGitHubHttps, githubButtonLabel, accountSentence, isAuthFailure, stringItems, tenths, traceClock, msSince, isRecycleBinPath, isWindowsBinPath, isLinkedFile, isOpenableLink, gitErrorText, isLinkedNotice,
   fuzzyScore,
   splitAtHeadings, headingTitle, extOf, fileNameOf, isViewerOnlyFile, isPlainTextFile, isNonMarkdownFile, isTexFile, isTableFile, isHtmlPageFile, isWebLinkFile, isPageFile, hasOwnView, webLinkTarget, webLinkFileText, isLoopbackHost, loopbackUrl, webAddressFrom, localPageAddress, webLinkName, WEB_LINK_EXT, NOTE_FILE_EXT, isOoxmlWordFile, imageBaseFor, fileStamp,
   MAX_TEXT_BYTES, WORD_EXT, OOXML_EXT, WORD_TO_DOCX_EXT, IMAGE_EXT, IMAGE_MIME, SHEET_EXT, SHEET_TO_XLSX_EXT, CRAFT_OF, ZIP_DOC_EXT,

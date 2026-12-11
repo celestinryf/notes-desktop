@@ -2321,6 +2321,33 @@ test('trash with undo, restore, delete forever, empty trash', async () => {
   await page.click('.nav-item[data-view="all"]');
 });
 
+test('plain Cmd+Backspace on a Mac moves the open note to the trash, but never from a text field; Ctrl+Backspace on Windows trashes nothing', async () => {
+  await page.keyboard.press('ControlOrMeta+n');
+  await page.waitForSelector('#titleInput');
+  await page.fill('#titleInput', 'Backspace note');
+  await waitFor('the note is saved', () => findNote('Backspace note'));
+  const id = findNote('Backspace note').id;
+  try {
+    await page.focus('#titleInput');
+    await page.$eval('#titleInput', (i) => i.setSelectionRange(0, 0));
+    await page.keyboard.press('ControlOrMeta+Backspace');
+    await sleep(500);
+    assert.ok(!findNote('Backspace note').trashedAt, 'the key in the title edits text and trashes nothing');
+
+    await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
+    await page.keyboard.press('ControlOrMeta+Backspace');
+    if (MAC) {
+      await waitFor('Cmd+Backspace trashed the note', () => !!findNote('Backspace note').trashedAt);
+    } else {
+      await sleep(500);
+      assert.ok(!findNote('Backspace note').trashedAt, 'Ctrl+Backspace is not a trash key on Windows');
+    }
+  } finally {
+    await page.evaluate((noteId) => window.notesApi.notes.destroy(noteId), id);
+    await page.click('.nav-item[data-view="all"]');
+  }
+});
+
 test('settings: Keep Notes up to date is on by default, saves off, and Check for updates reports the harness mode', async () => {
   assert.equal(readNotes().settings.autoUpdate, true);
   await page.keyboard.press('ControlOrMeta+,');

@@ -1,4 +1,5 @@
 import * as H from '../shared/helpers.mts';
+import type { SystemBin } from '../shared/primary-key.mts';
 
 const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
@@ -16,18 +17,18 @@ export function highlight(text: unknown, query: string) {
 
 type TrashSide = { vaultId: string | null, filePath: string | null };
 
-export function trashedMessage(before: TrashSide, after: TrashSide | null, title: string, recycleBin: boolean) {
+export function trashedMessage(before: TrashSide, after: TrashSide | null, title: string, bin: SystemBin | null) {
   const name = '"' + H.truncate(title, 30) + '"';
   if (H.isLinkedFile(before)) return 'Removed ' + name + ' from Notes. The file is still on disk.';
-  if (!after) return 'Sent ' + name + ' to the Recycle Bin. Restore it from there if you need it back.';
-  if (H.isRecycleBinPath(after.filePath)) return 'Moved ' + name + ' to the Recycle Bin';
-  if (before.filePath && recycleBin) return 'Moved ' + name + " to Notes' Trash. It could not go to the Recycle Bin.";
+  if (!after) return 'Sent ' + name + ' to the ' + (bin || 'Recycle Bin') + '. Restore it from there if you need it back.';
+  if (H.isRecycleBinPath(after.filePath)) return 'Moved ' + name + ' to the ' + (bin || 'Recycle Bin');
+  if (before.filePath && bin) return 'Moved ' + name + " to Notes' Trash. It could not go to the " + bin + '.';
   return 'Moved ' + name + ' to trash';
 }
 
-export function trashLabel(note: TrashSide, recycleBin: boolean) {
+export function trashLabel(note: TrashSide, bin: SystemBin | null) {
   if (H.isLinkedFile(note)) return 'Remove from Notes';
-  return note.filePath && recycleBin ? 'Move to Recycle Bin' : 'Move to trash';
+  return note.filePath && bin ? 'Move to ' + bin : 'Move to trash';
 }
 
 export function ipcErrorText(err: unknown) {

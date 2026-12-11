@@ -11,7 +11,10 @@ const MAC_CHORDS: Record<string, string> = {
   'Ctrl+Shift+Del': 'Cmd+Shift+Delete',
 };
 
+type SystemBin = 'Recycle Bin' | 'Trash';
+
 const isMacPlatform = (platform: string) => platform === 'darwin' || /^Mac/.test(platform);
+const systemBinOf = (platform: string): SystemBin | null => (/^win/i.test(platform) ? 'Recycle Bin' : isMacPlatform(platform) ? 'Trash' : null);
 
 function primaryHeld(e: Modifiers, mac: boolean) {
   return mac ? e.metaKey && !e.ctrlKey : e.ctrlKey || e.metaKey;
@@ -33,5 +36,5 @@ function shortcutText(text: string, mac: boolean) {
   return chords.replace(/\bCtrl(?=[+ ]|$)/g, 'Cmd').replace(/\bAlt(?=\+|$)/g, 'Option');
 }
 
-export { fileManagerName, isMacPlatform, letterOf, primaryHeld, primaryModifiers, shortcutText };
-export type { LetterKey, Modifiers };
+export { fileManagerName, isMacPlatform, letterOf, primaryHeld, primaryModifiers, shortcutText, systemBinOf };
+export type { LetterKey, Modifiers, SystemBin };
