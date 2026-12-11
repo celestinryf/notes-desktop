@@ -12,7 +12,7 @@ const withShortcut = (template) => flatten(template).filter((i) => i.accelerator
 
 const ROLES_THAT_STEAL_NOTES_KEYS = ['reload', 'forceReload', 'close', 'hide'];
 const ROLES_WITH_DEFAULT_SUBMENUS = ['appMenu', 'fileMenu', 'editMenu', 'viewMenu', 'windowMenu', 'shareMenu', 'help'];
-const ROLE_SHORTCUTS_ON_MAC = ['Command+Q', 'Command+Alt+H', 'Command+X', 'Command+C', 'Command+V', 'Command+Alt+Shift+V', 'Command+A', 'Command+M', 'Control+Command+F'];
+const ROLE_SHORTCUTS_ON_MAC = ['Command+Q', 'Command+Alt+H', 'Command+X', 'Command+C', 'Command+V', 'Command+Alt+Shift+V', 'Command+A', 'Command+M'];
 
 test('macOS: no item binds Cmd+R, Cmd+Shift+R, Cmd+W or Cmd+H to a native role that Notes would lose the key to', () => {
   const found = roles(appMenuTemplate(options()));
@@ -27,7 +27,7 @@ test('macOS: no role brings in a default submenu, which would bring Close and Re
 test('macOS: the roles are exactly the standard ones Notes keeps; undo and redo are Notes items, not roles', () => {
   assert.deepEqual(roles(appMenuTemplate(options())).sort(), [
     'about', 'copy', 'cut', 'delete', 'front', 'hideOthers', 'minimize', 'paste', 'pasteAndMatchStyle',
-    'quit', 'selectAll', 'services', 'togglefullscreen', 'unhide', 'window', 'zoom',
+    'quit', 'selectAll', 'services', 'unhide', 'window', 'zoom',
   ].sort());
 });
 
@@ -82,7 +82,24 @@ test('macOS: no two items share a shortcut, and none takes the shortcut of a sta
 
 test('macOS: only Notes commands, Undo and Redo set their own shortcut', () => {
   const ids = withShortcut(appMenuTemplate(options())).map((i) => i.id).sort();
-  assert.deepEqual(ids, ['redo', 'undo', ...MENU_COMMAND_LIST.map((c) => c.id)].sort());
+  assert.deepEqual(ids, ['full-screen', 'redo', 'undo', ...MENU_COMMAND_LIST.map((c) => c.id)].sort());
+});
+
+test('macOS: Full Screen is one plain item on Control+Cmd+F, not the role macOS 26 lists twice, and it toggles the window under the menu', () => {
+  const template = appMenuTemplate(options());
+  const items = flatten(template).filter((i) => i.id === 'full-screen');
+  assert.equal(items.length, 1);
+  const [item] = items;
+  assert.deepEqual([item.label, item.accelerator, item.role], ['Enter or leave full screen', 'Control+Command+F', undefined]);
+  assert.ok(!roles(template).includes('togglefullscreen'));
+  assert.ok(submenuOf(template, 'View').includes(item));
+  let full = false;
+  const win = { isFullScreen: () => full, setFullScreen: (on) => { full = on; } };
+  item.click(item, win);
+  assert.equal(full, true);
+  item.click(item, win);
+  assert.equal(full, false);
+  assert.doesNotThrow(() => item.click(item, undefined));
 });
 
 test('macOS: Hide Notes is a plain item with no shortcut that calls hide', () => {
@@ -103,7 +120,7 @@ test('macOS: the app menu is named after the app, and its menus come in the stan
 
 test('macOS: developer tools only in a development build', () => {
   assert.ok(!roles(appMenuTemplate(options())).includes('toggleDevTools'));
-  assert.deepEqual(submenuOf(appMenuTemplate(options({ devTools: true })), 'View').map((i) => i.role).filter(Boolean), ['toggleDevTools', 'togglefullscreen']);
+  assert.deepEqual(submenuOf(appMenuTemplate(options({ devTools: true })), 'View').map((i) => i.role).filter(Boolean), ['toggleDevTools']);
 });
 
 for (const platform of ['win32', 'linux']) {

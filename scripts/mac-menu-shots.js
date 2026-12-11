@@ -2,11 +2,12 @@
 const { execFileSync, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { launchNotes, focusMainWindow, ensureNote } = require('../test/helpers/native-keys');
+const { launchNotes, focusMainWindow, ensureNote, waitUntil } = require('../test/helpers/native-keys');
 
 const MENUS = ['File', 'Edit', 'View'];
 const OPEN_MS = 1500;
 const OPENER_WAIT_MS = 5000;
+const AFTER_CLOSE_MS = 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function inNotesProcess(pid, lines) {
@@ -27,6 +28,12 @@ async function shootMenu(pid, menu, file) {
   execFileSync('screencapture', ['-x', file]);
   execFileSync('osascript', ['-e', 'tell application "System Events" to key code 53']);
   await exited(opener);
+  await sleep(AFTER_CLOSE_MS);
+}
+
+async function showNotes(app) {
+  await focusMainWindow(app);
+  await waitUntil('Notes is on screen', () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()));
 }
 
 async function main() {
@@ -40,7 +47,7 @@ async function main() {
       const name = 'menu-' + menu.toLowerCase() + '.png';
       const present = await ctx.app.evaluate(({ Menu }, label) => { const bar = Menu.getApplicationMenu(); return !!bar && bar.items.some((m) => m.label === label); }, menu);
       if (!present) { console.log('This build has no ' + menu + ' menu, so there is no ' + name); continue; }
-      await focusMainWindow(ctx.app);
+      await showNotes(ctx.app);
       await shootMenu(ctx.pid, menu, path.join(out, name));
       console.log('Saved ' + name);
     }
