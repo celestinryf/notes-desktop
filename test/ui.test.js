@@ -2163,7 +2163,7 @@ test('books: a folder becomes a book with page tabs; pages turn, get added and r
   await page.click('.nav-item[data-view="all"]');
 });
 
-test('speech: read aloud speaks the note and stops; dictation hands off to Windows', async () => {
+test('speech: read aloud speaks the note and stops; dictation hands off to the system (Windows or macOS)', async () => {
   await clickRow("Gamma (copy)");
   await waitForDom(() => document.getElementById('titleInput').value === 'Gamma (copy)');
   const voices = await page.evaluate(() => (window.speechSynthesis ? window.speechSynthesis.getVoices().length : -1));
