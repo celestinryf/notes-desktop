@@ -38,9 +38,10 @@ import { createLocking } from './locking.ts';
 import { createAttachments } from './attachments.ts';
 import { createHistoryDialog } from './history-dialog.ts';
 import { createLibraryDialog, statusSentence } from './library-dialog.ts';
-import { onWindows } from './platform.ts';
+import { onMac, onWindows } from './platform.ts';
 import { hotkeyText, isDeleteKey, keyLetter, keyText, labelForPlatform, parseHotkey, primary, primaryInit } from './primary-key.ts';
 import { createWebPageDialog } from './web-page-dialog.ts';
+import { menuCommand } from '../shared/menu-commands.mts';
 import { createGithubDialog } from './github-dialog.ts';
 import { createSpeech } from './speech.ts';
 import { createHints, HINT } from './hints.ts';
@@ -71,6 +72,7 @@ type PeerMessage =
   | { type: 'release'; seq: number; id: string }
   | { type: 'reply'; seq: number; ok: boolean }
   | { type: 'command'; name: string; title?: string }
+  | { type: 'menuCommand'; id: string }
   | { type: 'drag'; id: string | null }
   | { type: 'pdfReveal'; box: TexBox }
   | { type: 'texGoTo'; source: TexSource }
@@ -1723,6 +1725,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
         return;
       case 'event':
         if (m.name === 'editCommand' && (m.args[0] === 'undo' || m.args[0] === 'redo')) runEditCommand(m.args[0]);
+        else if (m.name === 'menuCommand' && typeof m.args[0] === 'string') runMenuCommandHere(m.args[0]);
         else await replayMainEvent(m.name, m.args);
         return;
       case 'flush': {
@@ -1744,6 +1747,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
       }
       case 'reply': { const wait = peerWaits.get(m.seq); if (wait) wait(m); return; }
       case 'command': runSideCommand(m.name, m); return;
+      case 'menuCommand': if (!GUEST) runMenuCommandHere(m.id); return;
       case 'close': await closeSplit(); return;
       case 'drag': tabs.peerDrag = m.id || null; return;
       default: return;
@@ -1769,8 +1773,9 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     else if (name === 'toggleSidebar') toggleSidebar();
   }
 
-  function runEditCommand(cmd: 'undo' | 'redo') {
-    if (!GUEST && tabs.frame && document.activeElement === tabs.frame) { toPeer({ type: 'event', name: 'editCommand', args: [cmd] }); return; }
+  const focusInPeer = () => !GUEST && !!tabs.frame && document.activeElement === tabs.frame;
+  function runEditCommand(cmd: MainEventArgs<'editCommand'>[0]) {
+    if (focusInPeer()) { toPeer({ type: 'event', name: 'editCommand', args: [cmd] }); return; }
     if (state.rich && !state.sourceMode && el.richEditor.contains(document.activeElement)) state.rich.editor.chain().focus()[cmd === 'redo' ? 'redo' : 'undo']().run();
     else if (!src.undoRedo(cmd)) document.execCommand(cmd === 'redo' ? 'redo' : 'undo');
   }
@@ -3018,18 +3023,48 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
   const shortcutIn = (b: HTMLButtonElement) => ((b.querySelector('.keys') || {}).textContent || (/\((Ctrl[^)]*|F\d+|Esc)\)/.exec(b.title || '') || [])[1] || '').trim();
   const usable = (b: HTMLButtonElement) => !!b && !b.disabled && !b.classList.contains('hidden') && getComputedStyle(b).display !== 'none';
 
+  const LEFT_SIDE_COMMANDS = new Set(['sidebar', 'list', 'new-folder']);
+  function runMenuCommand(id: string) {
+    if (focusInPeer()) { toPeer({ type: 'event', name: 'menuCommand', args: [id] }); return; }
+    runMenuCommandHere(id);
+  }
+  function runMenuCommandHere(id: string) {
+    if (dialogOpen()) return;
+    if (GUEST && LEFT_SIDE_COMMANDS.has(id)) { toPeer({ type: 'menuCommand', id }); return; }
+    const command = allCommands().find((c) => c.id === id);
+    if (command && command.ok) command.run();
+  }
+
+  function dialogOpen() {
+    return el.palette.open || el.settingsDialog.open || el.splitDialog.open || el.linkDialog.open || el.remindDialog.open || el.lockDialog.open || el.liveDialog.open || el.historyDialog.open || el.libraryDialog.open || el.githubDialog.open || el.signDialog.open || el.webPageDialog.open;
+  }
+
+  function saveNow() {
+    if (pdfOpen() || docxOpen()) {
+      if (pdfOpen()) flushPdf({ commit: true, explicit: true });
+      if (docxOpen()) flushDocx({ explicit: true });
+      return;
+    }
+    flushSave().then((ok) => toast(ok ? 'Saved' : 'Save failed, will retry'));
+  }
+
   function commandList() {
+    return allCommands().filter((c) => c.ok && c.title);
+  }
+
+  function allCommands() {
     const noteOpen = !!state.current && !el.editor.classList.contains('hidden');
     const fromButton = (b: HTMLButtonElement, group: string, extra?: Partial<Command>): Command => Object.assign({ id: b.id, group, title: buttonWords(b), icon: b.dataset.icon, keys: shortcutIn(b), ok: usable(b) && (group !== 'This note' || noteOpen), run: () => b.click() }, extra);
     const cmd = (id: string, group: string, title: string, icon: string, keys: string, run: () => unknown, ok?: boolean, keywords?: string): Command => ({ id, group, title, icon, keys, run, ok: ok === undefined ? true : ok, keywords });
     const side = (name: string, fn: () => unknown) => (GUEST ? () => toPeer({ type: 'command', name }) : fn);
+    const fromMenu = (id: string, group: string, icon: string, run: () => unknown, ok?: boolean, keywords?: string) => cmd(id, group, menuCommand(id).label, icon, keyText(menuCommand(id).keys), run, ok, keywords);
     if (noteOpen) syncShareMenu();
     const list = [
-      cmd('new-note', 'Create', 'New note', 'square-pen', keyText('Ctrl+N'), side('newNote', newNote)),
-      cmd('open-file', 'Create', 'Open a file as a note…', 'folder-open', keyText('Ctrl+O'), side('openFiles', () => openFiles()), true, 'markdown pdf word docx txt html'),
+      fromMenu('new-note', 'Create', 'square-pen', side('newNote', newNote)),
+      fromMenu('open-file', 'Create', 'folder-open', side('openFiles', () => openFiles()), true, 'markdown pdf word docx txt html'),
       cmd('new-web-page', 'Create', 'New web page from this computer…', 'globe', '', side('newWebPage', newWebPage), true, 'localhost dev server url local site app port'),
-      cmd('reload-page', 'This note', 'Reload the page', 'refresh-cw', 'F5', () => reloadPage(), noteOpen && pageShown(), 'refresh web html localhost'),
-      cmd('new-folder', 'Create', 'New folder', 'folder-plus', keyText('Ctrl+Shift+N'), () => startCreateFolder(state.view === 'folder' ? state.folderId : null), !GUEST),
+      cmd('reload-page', 'This note', menuCommand('reload-page').label, 'refresh-cw', onMac ? keyText(menuCommand('reload-page').keys) : 'F5', () => reloadPage(), noteOpen && pageShown(), 'refresh web html localhost'),
+      fromMenu('new-folder', 'Create', 'folder-plus', () => startCreateFolder(state.view === 'folder' ? state.folderId : null), !GUEST),
       cmd('new-book', 'Create', 'New book', 'book-plus', '', () => startCreateFolder(null, true), !GUEST),
       ...([['up', 'Move this folder up', 'arrow-up', keyText('Alt+Up'), 'ArrowUp'], ['down', 'Move this folder down', 'arrow-down', keyText('Alt+Down'), 'ArrowDown'], ['in', 'Move this folder into the folder above', 'arrow-right', keyText('Alt+Right'), 'ArrowRight'], ['out', 'Move this folder out of its folder', 'arrow-left', keyText('Alt+Left'), 'ArrowLeft']] as const)
         .map(([what, title, icon, keys, key]) => cmd('folder-' + what, 'Folders', title, icon, '', () => { if (state.folderId) nudgeFolder(state.folderId, key); }, !GUEST && state.view === 'folder' && !!state.folderId && !!nudgeTarget(state.folderId, key), 'reorder drag sort ' + keys)),
@@ -3041,24 +3076,25 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
       cmd('save-version', 'Go to', 'Save a version now', 'save', '', () => library.saveVersionNow(), !GUEST && !!library.statusNow()?.enabled, 'git commit history snapshot'),
       cmd('notes-folder', 'Go to', 'Show the notes folder', 'folder-open', '', showNotesFolder, !!(state.info && state.info.homeVaultId), 'folder files explorer location markdown disk'),
       fromButton(el.pinBtn, 'This note', { title: state.current && state.current.pinned ? 'Unpin' : 'Pin to the top', keys: keyText('Ctrl+D') }),
-      fromButton(el.sourceBtn, 'This note', { title: state.sourceMode ? 'Show the rendered view' : 'Show Markdown source', keys: keyText('Ctrl+E') }),
+      cmd('sourceBtn', 'This note', state.sourceMode ? 'Show the rendered view' : 'Show Markdown source', 'code-xml', keyText(menuCommand('sourceBtn').keys), toggleSource, noteOpen && !el.sourceBtn.classList.contains('hidden')),
+      fromMenu('save', 'This note', 'save', saveNow, noteOpen, 'write disk keep'),
       cmd('link', 'This note', 'Link the selected text', 'link', keyText('Ctrl+K'), () => links.open(), noteOpen && !!state.rich && !state.sourceMode && !src.codeOn, 'url web address note reference'),
       cmd('open-link', 'This note', 'Open link at caret', 'external-link', keyText('Alt+Enter'), openLinkAtCaret, noteOpen && !!state.rich && !state.sourceMode, 'follow wikilink'),
       cmd('formula', 'This note', 'Insert a formula', 'sigma', keyText('Ctrl+Shift+E'), addFormula, noteOpen && canAddFormula(), 'math equation latex tex katex dollar inline'),
       cmd('formula-block', 'This note', 'Insert a formula block', 'sigma', '', () => insertFormula('block'), noteOpen && canAddFormula() && !state.sourceMode, 'math equation display latex tex katex'),
-      cmd('find', 'This note', 'Find in this note', 'search', keyText('Ctrl+F'), () => openFind(), canFindInNote()),
+      fromMenu('find', 'This note', 'search', () => openFind(), canFindInNote()),
       cmd('find-case', 'This note', 'Find: match case' + (find.matchCase ? ' (on)' : ''), 'case-sensitive', keyText('Alt+C'), () => toggleFindOption('matchCase'), find.open, 'case sensitive'),
       cmd('find-word', 'This note', 'Find: whole word' + (find.wholeWord ? ' (on)' : ''), 'whole-word', keyText('Alt+W'), () => toggleFindOption('wholeWord'), find.open, 'whole word'),
       cmd('image-size', 'This note', 'Image: actual size, or fitted to the pane', 'zoom-in', 'Enter on the picture', () => toggleImageSize(), !!(state.current && state.current.fileKind === 'image'), 'zoom 100% fit picture'),
-      cmd('replace', 'This note', 'Find and replace', 'replace', keyText('Ctrl+H'), () => { if (!find.open) openFind(); toggleReplace(true); }, canFindInNote()),
+      fromMenu('replace', 'This note', 'replace', () => { if (!find.open) openFind(); toggleReplace(true); }, canFindInNote()),
       ...[...el.moreMenu.querySelectorAll<HTMLButtonElement>('.menu-item')].filter((b) => !el.moreFolded.contains(b)).map((b) => fromButton(b, 'This note')),
       ...compiling.commands(noteOpen).map((c) => Object.assign({ group: 'This file' }, c)),
       cmd('pdf-source', 'This file', 'Show the source of this PDF page', 'arrow-left', keyText('Ctrl+Alt+J'), sourceOfView, noteOpen && !!state.current && state.current.fileKind === 'pdf', 'latex tex synctex inverse search source'),
       fromButton(el.restoreBtn, 'This note'),
       fromButton(el.destroyBtn, 'This note'),
       ...[...el.shareMenu.querySelectorAll<HTMLButtonElement>('button[data-action]')].map((b) => ({ id: 'share-' + b.dataset.action, group: 'Share', title: (b.textContent || '').trim(), icon: 'share-2', keys: '', ok: noteOpen && !!state.current && !state.current.trashedAt && !b.classList.contains('hidden'), run: () => shareAction(b.dataset.action ?? '') })),
-      cmd('sidebar', 'View', sidebarLayout() === 'docked' ? 'Hide the sidebar' : 'Show the sidebar', 'panel-left', keyText('Ctrl+\\'), toggleSidebar, !GUEST, 'auto hide float compact zen'),
-      cmd('list', 'View', el.app.classList.contains('list-collapsed') ? 'Show the note list' : 'Hide the note list', 'list', keyText('Ctrl+Shift+\\'), toggleList, !GUEST),
+      cmd('sidebar', 'View', sidebarLayout() === 'docked' ? 'Hide the sidebar' : 'Show the sidebar', 'panel-left', keyText(menuCommand('sidebar').keys), toggleSidebar, !GUEST, 'auto hide float compact zen'),
+      cmd('list', 'View', el.app.classList.contains('list-collapsed') ? 'Show the note list' : 'Hide the note list', 'list', keyText(menuCommand('list').keys), toggleList, !GUEST),
       cmd('tree-show-all', 'View', 'Show every note in this folder', 'list', '', () => showWholeLevel(state.view === 'folder' ? state.folderId : null), !GUEST && treeModeActive() && !!moreRow(state.view === 'folder' ? state.folderId : null), 'see more'),
       cmd('update-check', 'App', 'Check for updates', 'refresh-cw', '', checkForUpdates, !GUEST, 'update version upgrade pull'),
       cmd('update-apply', 'App', updateCommandTitle(appUpdate), 'download', '', applyUpdate, !GUEST && !!appUpdate && appUpdate.state === 'behind', 'update version upgrade restart retry'),
@@ -3067,13 +3103,17 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
       cmd('focus', 'View', 'Focus: hide the sidebar and the list', 'eye', '', () => updateSettings({ sidebarCollapsed: true, listCollapsed: true }), !GUEST && !(settingsNow().sidebarCollapsed && settingsNow().listCollapsed), 'zen distraction free writing'),
       cmd('width', 'View', settingsNow().editorWidth ? 'Writing column: full width' : 'Writing column: readable width', 'columns-2', '', () => updateSettings({ editorWidth: settingsNow().editorWidth ? 0 : 760 }), !!state.settings, 'measure line length narrow wide'),
       fromButton(el.splitViewBtn, 'View', { title: 'Split view: open a second side', ok: usable(el.splitViewBtn) }),
-      cmd('new-tab', 'View', 'New tab', 'plus', keyText('Ctrl+T'), newEmptyTab),
-      cmd('close-tab', 'View', 'Close this tab', 'x', keyText('Ctrl+W'), () => closeTab(tabs.at), tabs.ids.length > 0),
+      fromMenu('new-tab', 'View', 'plus', newEmptyTab),
+      fromMenu('close-tab', 'View', 'x', () => closeTab(tabs.at), tabs.ids.length > 0),
+      fromMenu('zoom-in', 'View', 'zoom-in', () => api.app.zoom('in'), true, 'bigger larger text size'),
+      fromMenu('zoom-out', 'View', 'zoom-out', () => api.app.zoom('out'), true, 'smaller text size'),
+      fromMenu('zoom-reset', 'View', 'scan', () => api.app.zoom('reset'), true, 'zoom 100% reset text size'),
       cmd('theme', 'View', effectiveTheme() === 'dark' ? 'Switch to light' : 'Switch to dark', 'sun-moon', keyText('Ctrl+Shift+L'), () => updateSettings({ theme: effectiveTheme() === 'dark' ? 'light' : 'dark' }), true, 'theme dark light mode'),
       ...(['all', 'pinned', 'reminders', 'trash'] as const).map((v) => cmd('go-' + v, 'Go to', { all: 'All notes', pinned: 'Pinned', reminders: 'Reminders', trash: 'Trash' }[v], { all: 'notebook-text', pinned: 'star', reminders: 'bell', trash: 'trash-2' }[v], '', () => setView(v), !GUEST)),
       ...flattenTree(state.tree).map((f) => cmd('folder-' + f.id, 'Go to', (f.book ? 'Book: ' : 'Folder: ') + f.name, f.book ? 'book-open' : 'folder', '', () => setView('folder', f.id), !GUEST)),
       ...[...el.tagList.querySelectorAll<HTMLButtonElement>('.nav-item')].map((b) => cmd('tag-' + b.firstChild?.textContent, 'Go to', 'Tag: #' + b.firstChild?.textContent, 'hash', '', () => b.click(), !GUEST)),
-      cmd('settings', 'App', 'Settings', 'settings', keyText('Ctrl+,'), side('settings', () => openSettings()), true, 'preferences options hotkey font search'),
+      fromMenu('settings', 'App', 'settings', side('settings', () => openSettings()), true, 'preferences options hotkey font search'),
+      fromMenu('palette', 'App', 'command', () => openPalette(), !el.palette.open, 'commands search everything'),
       ...Object.keys(NotesThemes.SCHEMES).map((id) => cmd('scheme-' + id, 'View', 'Colour scheme: ' + NotesThemes.SCHEMES[id].name, 'palette', '', () => updateSettings({ colorScheme: id }), !GUEST && (settingsNow().colorScheme) !== id, 'theme colors appearance')),
       cmd('scheme-custom', 'View', 'Colour scheme: custom colours…', 'palette', '', side('settings', () => { openSettings(); document.getElementById('set-appearance')?.scrollIntoView({ block: 'start' }); }), true, 'theme colors appearance pick'),
       cmd('import', 'App', 'Import Markdown files…', 'download', '', () => el.importBtn.click(), !GUEST),
@@ -3110,11 +3150,10 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
   function onKeydown(e: KeyboardEvent) {
     if (e.isComposing || e.keyCode === 229) return;
     const ctrl = primary(e);
-    const inDialog = el.palette.open || el.settingsDialog.open || el.splitDialog.open || el.linkDialog.open || el.remindDialog.open || el.lockDialog.open || el.liveDialog.open || el.historyDialog.open || el.libraryDialog.open || el.githubDialog.open || el.signDialog.open || el.webPageDialog.open;
+    const inDialog = dialogOpen();
     if (ctrl && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's' && (pdfOpen() || docxOpen())) {
       e.preventDefault();
-      if (pdfOpen()) flushPdf({ commit: true, explicit: true });
-      if (docxOpen()) flushDocx({ explicit: true });
+      saveNow();
       return;
     }
     if (!inDialog && pageShown() && ((e.key === 'F5' && !ctrl && !e.altKey) || (ctrl && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'r'))) {
@@ -3167,7 +3206,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
         case 'e': e.preventDefault(); if (state.current) toggleSource(); return;
         case 'p': e.preventDefault(); openPalette(); return;
         case 'd': e.preventDefault(); togglePin(); return;
-        case 's': e.preventDefault(); flushSave().then((ok) => toast(ok ? 'Saved' : 'Save failed, will retry')); return;
+        case 's': e.preventDefault(); saveNow(); return;
         case ',': e.preventDefault(); openSettings(); return;
         case '\\': e.preventDefault(); toggleSidebar(); return;
         case 'delete': if (!inTextField()) { e.preventDefault(); trashCurrent(); } return;
@@ -3340,6 +3379,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     api.on.notice((text) => toast(String(text)));
     api.on.updateStatus(showUpdateStatus);
     api.on.editCommand(runEditCommand);
+    api.on.menuCommand(runMenuCommand);
     api.on.reminderFired(({ id, title }) => {
       toast('⏰ ' + (title || 'Reminder'), { label: 'Open', run: async () => { await setView('all'); await openNote(id, { focus: 'body' }); } });
       refresh({ keepEditor: true }).then(() => { if (state.currentId === id) refreshCurrentMeta(); });

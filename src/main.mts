@@ -14,6 +14,8 @@ import { VaultPictures } from './vault-pictures.mts';
 import type { FileCommit } from './gitSync.mts';
 import * as windowInput from './window-input.mts';
 import { installAppMenu } from './app-menu.mts';
+import type { EditCommand } from './app-menu.mts';
+import { menuCommand } from './shared/menu-commands.mts';
 import { VaultManager } from './vaults.mts';
 import { drawIconBitmap } from './icon.mts';
 import os from 'node:os';
@@ -386,6 +388,12 @@ function main() {
     }
   }
 
+  let zoomSaveTimer: NodeJS.Timeout | undefined;
+  const rememberZoom = (level: number) => {
+    clearTimeout(zoomSaveTimer);
+    zoomSaveTimer = setTimeout(() => { if (store.settings.zoomLevel === level) return; try { store.setSettings({ zoomLevel: level }); } catch (err) { console.error('[zoom] the zoom level could not be saved:', err); } }, 400);
+  };
+
   function createWindow() {
     const w = new BrowserWindow({
       minWidth: 760,
@@ -456,11 +464,6 @@ function main() {
       openOutside(url);
       return { action: 'deny' };
     });
-    let zoomSaveTimer: NodeJS.Timeout | undefined;
-    const rememberZoom = (level: number) => {
-      clearTimeout(zoomSaveTimer);
-      zoomSaveTimer = setTimeout(() => { if (store.settings.zoomLevel === level) return; try { store.setSettings({ zoomLevel: level }); } catch (_) {  } }, 400);
-    };
     windowInput.attachZoom(w.webContents, { initial: store.settings.zoomLevel, onChange: rememberZoom });
     windowInput.attachContextMenu(w.webContents, () => w, { Menu, shell, clipboard, onZoom: rememberZoom });
     w.webContents.on('will-navigate', (e, url) => {
@@ -1521,6 +1524,25 @@ function main() {
     if (pendingOpenNote) { win.webContents.send('app:open-note', pendingOpenNote); pendingOpenNote = null; }
     return { visible };
   });
+  function windowUnderMenu() {
+    const focused = BrowserWindow.getFocusedWindow();
+    if (focused) return focused;
+    return win && !win.isDestroyed() && win.isVisible() ? win : null;
+  }
+  function runMenuCommand(id: string) {
+    const under = windowUnderMenu();
+    const target = under && under === win ? win : menuCommand(id).fromAnyWindow ? showWindow() : null;
+    if (target && rendererReady) target.webContents.send('app:menuCommand', id);
+  }
+  function runMenuEdit(command: EditCommand) {
+    const under = windowUnderMenu();
+    if (!under) return;
+    const contents = under.webContents;
+    if (windowInput.undoGoesToNotes(contents.focusedFrame, contents.mainFrame)) contents.send('app:editCommand', command);
+    else if (command === 'redo') contents.redo();
+    else contents.undo();
+  }
+  handle('app:zoom', (e, action) => (windowInput.isZoomAction(action) ? windowInput.applyZoom(e.sender, action, rememberZoom) : e.sender.getZoomLevel()));
   function requestNewNote() {
     const w = showWindow();
     if (rendererReady) w.webContents.send('app:new-note'); else pendingNewNote = true;
@@ -1913,7 +1935,7 @@ function main() {
       session.defaultSession.setPermissionCheckHandler((_wc, permission, origin, details) => pages.permissionAllowed(permission, details.requestingUrl || origin || ''));
     });
     step('theme', applyTheme);
-    step('menu', () => installAppMenu(Menu, { platform: process.platform, appName: app.name, devTools: !app.isPackaged, hide: () => app.hide() }));
+    step('menu', () => installAppMenu(Menu, { platform: process.platform, appName: app.name, devTools: !app.isPackaged, hide: () => app.hide(), run: runMenuCommand, edit: runMenuEdit }));
     step('window', createWindow);
     if (!win) step('window (defaults)', () => { store.setSettings({ window: null }); createWindow(); });
     step('tray', createTray);

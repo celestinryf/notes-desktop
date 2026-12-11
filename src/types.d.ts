@@ -260,6 +260,7 @@ interface IpcContract {
   'app:titleBar': (colors: { color: string; symbol: string }) => boolean;
   'app:print': () => PrintResult;
   'app:rendererReady': () => { visible: boolean };
+  'app:zoom': (action: 'in' | 'out' | 'reset') => number;
   'app:dictate': () => { ok: boolean; method?: string; dryRun?: boolean; error?: string };
   'app:openDataFolder': () => string;
   'app:openExternal': (url: string) => void;
@@ -382,6 +383,7 @@ interface MainEvents {
   'live:status': [payload: { id: string; status: LiveStatus | null }];
   'lock:relocked': [ids: string[]];
   'app:editCommand': [command: 'undo' | 'redo'];
+  'app:menuCommand': [id: string];
   'update:status': [status: UpdateStatus];
   'page:key': [key: PageKey];
 }
@@ -437,7 +439,7 @@ interface NotesApi {
   app: {
     info: Invoker<'app:info'>; hide: Invoker<'app:hide'>; print: Invoker<'app:print'>; copy: Invoker<'app:copy'>; emailNote: Invoker<'app:emailNote'>;
     pdfPath: Invoker<'app:pdfPath'>; writePdf: Invoker<'app:writePdf'>; exportHtml: Invoker<'app:exportHtml'>; rendererReady: Invoker<'app:rendererReady'>;
-    dictate: Invoker<'app:dictate'>; flushDone: () => void; trace: (event: string, fields?: TraceFields) => void; openDataFolder: Invoker<'app:openDataFolder'>; openExternal: Invoker<'app:openExternal'>;
+    dictate: Invoker<'app:dictate'>; zoom: Invoker<'app:zoom'>; flushDone: () => void; trace: (event: string, fields?: TraceFields) => void; openDataFolder: Invoker<'app:openDataFolder'>; openExternal: Invoker<'app:openExternal'>;
     exportNote: Invoker<'app:exportNote'>; exportAll: Invoker<'app:exportAll'>; importMarkdown: Invoker<'app:importMarkdown'>;
     historyVersions: Invoker<'history:versions'>;
     updateStatus: Invoker<'update:status'>; updateCheck: Invoker<'update:check'>; updateApply: Invoker<'update:apply'>; titleBar: Invoker<'app:titleBar'>;
@@ -447,7 +449,7 @@ interface NotesApi {
     gitStatus: Listener<'git:status'>; gitPulled: Listener<'git:pulled'>; githubStatus: Listener<'github:status'>; flush: Listener<'app:flush'>; reloaded: Listener<'notes:reloaded'>; vaultStatus: Listener<'vault:status'>;
     botEvent: Listener<'bot:event'>; noteChanged: Listener<'notes:changed'>; stickyChanged: Listener<'sticky:changed'>; stickiesChanged: Listener<'stickies:changed'>;
     openNote: Listener<'app:open-note'>; reminderFired: Listener<'reminder:fired'>; notice: Listener<'app:notice'>; liveStatus: Listener<'live:status'>;
-    relocked: Listener<'lock:relocked'>; editCommand: Listener<'app:editCommand'>; updateStatus: Listener<'update:status'>; pageKey: Listener<'page:key'>;
+    relocked: Listener<'lock:relocked'>; editCommand: Listener<'app:editCommand'>; menuCommand: Listener<'app:menuCommand'>; updateStatus: Listener<'update:status'>; pageKey: Listener<'page:key'>;
   };
 }
 

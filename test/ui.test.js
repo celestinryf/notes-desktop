@@ -3413,6 +3413,206 @@ test('a web page shortcut shows a page served on this computer, says when nothin
   }
 });
 
+const sendMenuCommand = (id) => app.evaluate(({ BrowserWindow }, i) => BrowserWindow.getAllWindows()[0].webContents.send('app:menuCommand', i), id);
+const tabCountIn = (frame) => frame.evaluate(() => document.querySelectorAll('#tabList .tab').length);
+const mainZoom = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomLevel());
+
+async function closeExtraTabs(keep) {
+  while ((await tabCountIn(page)) > keep) { await page.click('#tabList .tab.is-active .tab-title'); await page.keyboard.press('ControlOrMeta+w'); await sleep(80); }
+}
+
+test('menu commands: an id from the menu runs the palette command with that id', async () => {
+  await page.keyboard.press('ControlOrMeta+n');
+  await page.waitForSelector('#titleInput');
+  await page.fill('#titleInput', 'Menu command note');
+  const tabs = await tabCountIn(page);
+  const errorsBefore = rendererErrors.length;
+  try {
+    await sendMenuCommand('new-tab');
+    await waitFor('the menu opened a tab', async () => (await tabCountIn(page)) === tabs + 1);
+    await sendMenuCommand('close-tab');
+    await waitFor('the menu closed the tab', async () => (await tabCountIn(page)) === tabs);
+    await clickRow('Menu command note');
+    await waitFor('the note is open again', async () => (await page.inputValue('#titleInput').catch(() => '')) === 'Menu command note', 6000, () => page.inputValue('#titleInput').catch((err) => String(err)));
+
+    await sendMenuCommand('find');
+    await page.waitForSelector('#findBar:not(.hidden)');
+    await sendMenuCommand('replace');
+    await waitForDom(() => !document.getElementById('replaceRow').classList.contains('hidden'));
+    await page.focus('#titleInput');
+    await page.keyboard.press('Escape');
+    await waitForDom(() => document.getElementById('findBar').classList.contains('hidden'));
+
+    await sendMenuCommand('palette');
+    await page.waitForSelector('#palette[open]');
+    await sendMenuCommand('new-tab');
+    await sleep(400);
+    assert.equal(await tabCountIn(page), tabs, 'a menu command does nothing while a dialog is open, like its key');
+    await page.keyboard.press('Escape');
+    await waitForDom(() => !document.getElementById('palette').open);
+
+    await sendMenuCommand('settings');
+    await page.waitForSelector('#settingsDialog[open]');
+    await page.evaluate(() => document.getElementById('settingsDialog').close());
+
+    const zoom = await mainZoom();
+    await sendMenuCommand('zoom-in');
+    await waitFor('zoomed in half a step', async () => (await mainZoom()) === zoom + 0.5);
+    await sendMenuCommand('zoom-out');
+    await waitFor('zoomed back out', async () => (await mainZoom()) === zoom);
+    await sendMenuCommand('zoom-in');
+    await sendMenuCommand('zoom-reset');
+    await waitFor('actual size', async () => (await mainZoom()) === 0);
+
+    const sourceShown = () => page.evaluate(() => !document.getElementById('bodyInput').classList.contains('hidden'));
+    const wasSource = await sourceShown();
+    await sendMenuCommand('sourceBtn');
+    await waitFor('the view switched', async () => (await sourceShown()) !== wasSource);
+    await sendMenuCommand('sourceBtn');
+    await waitFor('the view switched back', async () => (await sourceShown()) === wasSource);
+
+    const listCollapsed = () => page.evaluate(() => window.notesApi.settings.get().then((s) => !!s.listCollapsed));
+    const wasCollapsed = await listCollapsed();
+    await sendMenuCommand('list');
+    await waitFor('the note list toggled', async () => (await listCollapsed()) !== wasCollapsed);
+    await sendMenuCommand('list');
+    await waitFor('the note list toggled back', async () => (await listCollapsed()) === wasCollapsed);
+
+    const sidebarCollapsed = () => page.evaluate(() => window.notesApi.settings.get().then((s) => !!s.sidebarCollapsed));
+    const wasHidden = await sidebarCollapsed();
+    await sendMenuCommand('sidebar');
+    await waitFor('the sidebar toggled', async () => (await sidebarCollapsed()) !== wasHidden);
+    await sendMenuCommand('sidebar');
+    await waitFor('the sidebar toggled back', async () => (await sidebarCollapsed()) === wasHidden);
+
+    await sendMenuCommand('save');
+    await waitFor('the save toast', async () => /^Saved/.test(await page.textContent('#toast').catch(() => '')));
+
+    await page.evaluate(() => { window.__menuNoReload = true; });
+    await sendMenuCommand('reload-page');
+    await sleep(400);
+    assert.equal(await page.evaluate(() => window.__menuNoReload === true), true, 'Reload the page with no web page reloads nothing');
+
+    await sendMenuCommand('no-such-command');
+    await sendMenuCommand('');
+    await sleep(200);
+    assert.deepEqual(rendererErrors.slice(errorsBefore), [], 'an unknown id is ignored without an error');
+
+    await sendMenuCommand('new-note');
+    await waitFor('a new empty note', async () => (await page.inputValue('#titleInput').catch(() => null)) === '');
+  } finally {
+    await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach((d) => d.close())).catch(() => {});
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomLevel(0));
+    await closeExtraTabs(tabs);
+  }
+});
+
+test('menu commands: in split view the command runs in the side that has focus, never in both', async () => {
+  await page.locator('.note-row').nth(0).click();
+  const tabs = await tabCountIn(page);
+  if (await page.isVisible('#splitViewBtn')) await page.click('#splitViewBtn'); else { await page.click('#moreBtn'); await page.click('#moreSplitViewBtn'); }
+  try {
+    await waitFor('the right side loads', async () => !!guestFrame() && await guestFrame().evaluate(() => !!document.getElementById('tabList')).catch(() => false));
+    await guestFrame().click('#editorEmpty');
+    assert.equal(await page.evaluate(() => document.activeElement.tagName), 'IFRAME', 'focus is in the right side');
+    const guestTabs = await tabCountIn(guestFrame());
+    await sendMenuCommand('new-tab');
+    await waitFor('the right side opened a tab', async () => (await tabCountIn(guestFrame())) === guestTabs + 1);
+    await sleep(300);
+    assert.equal(await tabCountIn(page), tabs, 'the left side opened no tab');
+
+    const listCollapsed = () => page.evaluate(() => window.notesApi.settings.get().then((s) => !!s.listCollapsed));
+    const wasCollapsed = await listCollapsed();
+    await sendMenuCommand('list');
+    await waitFor('the right side handed the note list to the left side, which toggled it once', async () => (await listCollapsed()) !== wasCollapsed);
+    await sleep(300);
+    assert.notEqual(await listCollapsed(), wasCollapsed, 'the note list toggled once, not once per side');
+    await sendMenuCommand('list');
+    await waitFor('the note list toggled back', async () => (await listCollapsed()) === wasCollapsed);
+
+    await page.click('#tabList .tab.is-active .tab-title');
+    assert.notEqual(await page.evaluate(() => document.activeElement.tagName), 'IFRAME', 'focus is back in the left side');
+    await sendMenuCommand('new-tab');
+    await waitFor('the left side opened a tab', async () => (await tabCountIn(page)) === tabs + 1);
+    await sleep(300);
+    assert.equal(await tabCountIn(guestFrame()), guestTabs + 1, 'the right side opened no second tab');
+  } finally {
+    await closeSplitIfOpen().catch(() => {});
+    await closeExtraTabs(tabs);
+  }
+});
+
+test('macOS menu bar: File, Edit and View hold Notes commands with Mac shortcuts, and clicking one runs it', { skip: !MAC && 'the menu bar is macOS only' }, async () => {
+  const menus = await app.evaluate(({ Menu }) => Menu.getApplicationMenu().items.map((m) => ({ label: m.label, items: m.submenu ? m.submenu.items.filter((i) => i.type !== 'separator').map((i) => ({ id: i.id, label: i.label, accelerator: i.accelerator || null })) : [] })));
+  assert.deepEqual(menus.slice(1).map((m) => m.label), ['File', 'Edit', 'View', 'Window']);
+  const item = (menu, id) => menus.find((m) => m.label === menu).items.find((i) => i.id === id);
+  assert.deepEqual(item('File', 'new-note'), { id: 'new-note', label: 'New note', accelerator: 'Command+N' });
+  assert.deepEqual(item('File', 'close-tab'), { id: 'close-tab', label: 'Close this tab', accelerator: 'Command+W' });
+  assert.deepEqual(item('Edit', 'undo'), { id: 'undo', label: 'Undo', accelerator: 'Command+Z' });
+  assert.deepEqual(item('Edit', 'redo'), { id: 'redo', label: 'Redo', accelerator: 'Command+Shift+Z' });
+  assert.deepEqual(item('Edit', 'replace'), { id: 'replace', label: 'Find and replace', accelerator: 'Command+H' });
+  assert.deepEqual(item('View', 'list'), { id: 'list', label: 'Show or hide the note list', accelerator: 'Command+Shift+\\' });
+  assert.deepEqual(item(menus[0].label, 'settings'), { id: 'settings', label: 'Settings…', accelerator: 'Command+,' });
+
+  const click = (id) => app.evaluate(({ Menu }, i) => Menu.getApplicationMenu().getMenuItemById(i).click(), id);
+  await page.locator('.note-row').nth(0).click();
+  const tabs = await tabCountIn(page);
+  try {
+    await click('new-tab');
+    await waitFor('the menu bar opened a tab', async () => (await tabCountIn(page)) === tabs + 1);
+    await click('close-tab');
+    await waitFor('the menu bar closed the tab', async () => (await tabCountIn(page)) === tabs);
+
+    await page.fill('#searchInput', '');
+    await page.focus('#searchInput');
+    await page.keyboard.type('undo me');
+    await click('undo');
+    await waitFor('Edit > Undo undid the typing', async () => (await page.inputValue('#searchInput')) === '');
+    await click('redo');
+    await waitFor('Edit > Redo brought it back', async () => (await page.inputValue('#searchInput')) === 'undo me');
+  } finally {
+    await page.fill('#searchInput', '').catch(() => {});
+    await closeExtraTabs(tabs);
+  }
+});
+
+test('menu commands: Switch between source and rendered view works while its toolbar button is folded into More', async () => {
+  await page.keyboard.press('ControlOrMeta+n');
+  await page.waitForSelector('#titleInput');
+  await page.fill('#titleInput', 'Folded source note');
+  const sourceShown = () => page.evaluate(() => !document.getElementById('bodyInput').classList.contains('hidden'));
+  const wasSource = await sourceShown();
+  await page.evaluate(() => document.getElementById('sourceBtn').classList.add('is-folded'));
+  try {
+    await sendMenuCommand('sourceBtn');
+    await waitFor('the view switched with the button folded', async () => (await sourceShown()) !== wasSource);
+  } finally {
+    await page.evaluate(() => document.getElementById('sourceBtn').classList.remove('is-folded'));
+    if ((await sourceShown()) !== wasSource) await page.click('#sourceBtn');
+  }
+});
+
+test('macOS menu bar: Edit > Undo in an inner frame of Notes, like the Word editor, undoes in that frame', { skip: !MAC && 'the menu bar is macOS only' }, async () => {
+  await page.evaluate(() => {
+    const f = document.createElement('iframe');
+    f.id = 'menuUndoFrame';
+    document.body.append(f);
+    f.contentDocument.body.contentEditable = 'true';
+    f.contentDocument.body.textContent = '';
+  });
+  try {
+    await page.focus('#menuUndoFrame');
+    await page.evaluate(() => document.getElementById('menuUndoFrame').contentDocument.body.focus());
+    await page.keyboard.type('typed in the frame');
+    await waitFor('the frame holds the typing', async () => (await page.evaluate(() => document.getElementById('menuUndoFrame').contentDocument.body.textContent)) === 'typed in the frame');
+    await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('undo').click());
+    await waitFor('Edit > Undo undid the typing in the frame', async () => (await page.evaluate(() => document.getElementById('menuUndoFrame').contentDocument.body.textContent)) === '', 6000,
+      () => page.evaluate(() => document.getElementById('menuUndoFrame').contentDocument.body.textContent));
+  } finally {
+    await page.evaluate(() => document.getElementById('menuUndoFrame')?.remove());
+  }
+});
+
 test('no renderer errors were logged during the run', () => {
   assert.deepEqual(rendererErrors, []);
 });

@@ -4,7 +4,18 @@ const ZOOM_MIN = -3;
 const ZOOM_MAX = 5;
 const ZOOM_STEP = 0.5;
 
-function zoomAction(input: Electron.Input) {
+type ZoomAction = 'in' | 'out' | 'reset';
+const isZoomAction = (value: unknown): value is ZoomAction => value === 'in' || value === 'out' || value === 'reset';
+
+type FrameNode = { frameTreeNodeId: number, url: string, parent: FrameNode | null };
+const RIGHT_SIDE_URL = /[?&]pane=right(?:[&#]|$)/;
+
+function undoGoesToNotes(frame: FrameNode | null, mainFrame: FrameNode) {
+  if (!frame || frame.frameTreeNodeId === mainFrame.frameTreeNodeId) return true;
+  return !!frame.parent && frame.parent.frameTreeNodeId === mainFrame.frameTreeNodeId && RIGHT_SIDE_URL.test(frame.url);
+}
+
+function zoomAction(input: Electron.Input): ZoomAction | null {
   if (!input || input.type !== 'keyDown') return null;
   if (!(input.control || input.meta) || input.alt) return null;
   const key = String(input.key || '');
@@ -15,11 +26,18 @@ function zoomAction(input: Electron.Input) {
   return null;
 }
 
-function nextZoom(level: number, action: string) {
+function nextZoom(level: number, action: ZoomAction) {
   const cur = Number.isFinite(level) ? level : 0;
   if (action === 'reset') return 0;
   const next = action === 'in' ? cur + ZOOM_STEP : cur - ZOOM_STEP;
   return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(next * 2) / 2));
+}
+
+function applyZoom(webContents: Electron.WebContents, action: ZoomAction, onChange?: (level: number) => void) {
+  const level = nextZoom(webContents.getZoomLevel(), action);
+  webContents.setZoomLevel(level);
+  if (onChange) onChange(level);
+  return level;
 }
 
 function attachZoom(webContents: Electron.WebContents, opts?: { initial?: number, onChange?: (level: number) => void }) {
@@ -29,9 +47,7 @@ function attachZoom(webContents: Electron.WebContents, opts?: { initial?: number
     const action = zoomAction(input);
     if (!action) return;
     event.preventDefault();
-    const level = nextZoom(webContents.getZoomLevel(), action);
-    webContents.setZoomLevel(level);
-    if (opts.onChange) opts.onChange(level);
+    applyZoom(webContents, action, opts.onChange);
   });
 }
 
@@ -97,12 +113,9 @@ function attachContextMenu(webContents: Electron.WebContents, getWindow: () => E
           case 'copyText': clipboard.writeText(arg); break;
           case 'editUndo': webContents.send('app:editCommand', 'undo'); break;
           case 'editRedo': webContents.send('app:editCommand', 'redo'); break;
-          case 'zoomIn': case 'zoomOut': case 'zoomReset': {
-            const level = nextZoom(webContents.getZoomLevel(), item.action === 'zoomIn' ? 'in' : item.action === 'zoomOut' ? 'out' : 'reset');
-            webContents.setZoomLevel(level);
-            if (deps.onZoom) deps.onZoom(level);
-            break;
-          }
+          case 'zoomIn': applyZoom(webContents, 'in', deps.onZoom); break;
+          case 'zoomOut': applyZoom(webContents, 'out', deps.onZoom); break;
+          case 'zoomReset': applyZoom(webContents, 'reset', deps.onZoom); break;
           default: break;
         }
       };
@@ -113,4 +126,4 @@ function attachContextMenu(webContents: Electron.WebContents, getWindow: () => E
   });
 }
 
-export { zoomAction, nextZoom, attachZoom, contextMenuTemplate, attachContextMenu, ZOOM_MIN, ZOOM_MAX };
+export { zoomAction, nextZoom, applyZoom, isZoomAction, undoGoesToNotes, attachZoom, contextMenuTemplate, attachContextMenu, ZOOM_MIN, ZOOM_MAX };
