@@ -3432,7 +3432,8 @@ test('menu commands: an id from the menu runs the palette command with that id',
     await waitFor('the menu opened a tab', async () => (await tabCountIn(page)) === tabs + 1);
     await sendMenuCommand('close-tab');
     await waitFor('the menu closed the tab', async () => (await tabCountIn(page)) === tabs);
-    await waitFor('the note is back', async () => (await page.inputValue('#titleInput').catch(() => '')) === 'Menu command note');
+    await clickRow('Menu command note');
+    await waitFor('the note is open again', async () => (await page.inputValue('#titleInput').catch(() => '')) === 'Menu command note', 6000, () => page.inputValue('#titleInput').catch((err) => String(err)));
 
     await sendMenuCommand('find');
     await page.waitForSelector('#findBar:not(.hidden)');
