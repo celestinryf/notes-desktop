@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import { app, BrowserWindow, Tray, Menu, nativeImage, globalShortcut, ipcMain, dialog, shell, nativeTheme, screen, Notification, clipboard, ClipboardItem, session, protocol, safeStorage } from 'electron';
+import { app, BrowserWindow, Tray, Menu, systemPreferences, nativeImage, globalShortcut, ipcMain, dialog, shell, nativeTheme, screen, Notification, clipboard, ClipboardItem, session, protocol, safeStorage } from 'electron';
 import { Store, isFileNote, MOVING_MARKER } from './store.mts';
 import type { OutsideEdit } from './store.mts';
 import { SearchIndex } from './search-index.mts';
@@ -1935,7 +1935,7 @@ function main() {
       session.defaultSession.setPermissionCheckHandler((_wc, permission, origin, details) => pages.permissionAllowed(permission, details.requestingUrl || origin || ''));
     });
     step('theme', applyTheme);
-    step('menu', () => installAppMenu(Menu, { platform: process.platform, appName: app.name, devTools: !app.isPackaged, hide: () => app.hide(), run: runMenuCommand, edit: runMenuEdit }));
+    step('menu', () => installAppMenu(Menu, { platform: process.platform, appName: app.name, devTools: !app.isPackaged, hide: () => app.hide(), run: runMenuCommand, edit: runMenuEdit }, systemPreferences));
     step('window', createWindow);
     if (!win) step('window (defaults)', () => { store.setSettings({ window: null }); createWindow(); });
     step('tray', createTray);

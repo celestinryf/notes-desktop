@@ -120,17 +120,38 @@ for (const platform of ['win32', 'linux']) {
 }
 
 function fakeMenu() {
-  const calls = { built: [], set: [] };
+  const calls = { built: [], set: [], defaults: [] };
   return {
     calls,
+    defaults: { setUserDefault: (key, type, value) => { calls.defaults.push([key, type, value]); } },
     buildFromTemplate: (template) => { calls.built.push(template); return { template }; },
     setApplicationMenu: (menu) => { calls.set.push(menu); },
   };
 }
 
+test('installAppMenu on macOS turns off the Full Screen item macOS adds by itself, before the menu is set, so View lists it once', () => {
+  const menu = fakeMenu();
+  const order = [];
+  menu.defaults.setUserDefault = (...args) => { order.push('default'); menu.calls.defaults.push(args); };
+  const set = menu.setApplicationMenu;
+  menu.setApplicationMenu = (m) => { order.push('menu'); set(m); };
+  installAppMenu(menu, options(), menu.defaults);
+  assert.deepEqual(menu.calls.defaults, [['NSFullScreenMenuItemEverywhere', 'boolean', false]]);
+  assert.deepEqual(order, ['default', 'menu']);
+  assert.equal(roles(menu.calls.built[0]).filter((r) => r === 'togglefullscreen').length, 1);
+});
+
+test('installAppMenu on Windows and Linux leaves the macOS defaults alone', () => {
+  for (const platform of ['win32', 'linux']) {
+    const menu = fakeMenu();
+    installAppMenu(menu, options({ platform, devTools: true }), menu.defaults);
+    assert.deepEqual(menu.calls.defaults, [], platform);
+  }
+});
+
 test('installAppMenu on macOS builds the template and sets it as the app menu', () => {
   const menu = fakeMenu();
-  installAppMenu(menu, options());
+  installAppMenu(menu, options(), menu.defaults);
   assert.equal(menu.calls.built.length, 1);
   assert.deepEqual(menu.calls.set, [{ template: menu.calls.built[0] }]);
   assert.deepEqual(menu.calls.built[0].map((i) => i.label), ['Notes', 'File', 'Edit', 'View', 'Window']);
@@ -138,14 +159,14 @@ test('installAppMenu on macOS builds the template and sets it as the app menu', 
 
 test('installAppMenu on Windows in a release build removes the default menu and builds nothing', () => {
   const menu = fakeMenu();
-  installAppMenu(menu, options({ platform: 'win32' }));
+  installAppMenu(menu, options({ platform: 'win32' }), menu.defaults);
   assert.deepEqual(menu.calls.built, []);
   assert.deepEqual(menu.calls.set, [null]);
 });
 
 test('installAppMenu on Windows in a development build sets the developer-tools menu', () => {
   const menu = fakeMenu();
-  installAppMenu(menu, options({ platform: 'win32', devTools: true }));
+  installAppMenu(menu, options({ platform: 'win32', devTools: true }), menu.defaults);
   assert.equal(menu.calls.set.length, 1);
   assert.deepEqual(roles(menu.calls.set[0].template), ['toggleDevTools']);
 });
