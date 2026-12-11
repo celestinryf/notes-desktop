@@ -1467,8 +1467,17 @@ function main() {
     return { ok: true, noteId: note ? note.id : null };
   });
 
+  function startMacDictation() {
+    if (process.env.NOTES_APP_DRY_DICTATE === '1') return { ok: true, method: 'macos-dictation', dryRun: true };
+    if (win && !win.isDestroyed()) { win.show(); win.focus(); }
+    app.focus({ steal: true });
+    Menu.sendActionToFirstResponder('startDictation:');
+    return { ok: true, method: 'macos-dictation' };
+  }
+
   handle('app:dictate', async () => {
-    if (process.platform !== 'win32') return { ok: false, error: 'Dictation is only wired up for Windows here.' };
+    if (process.platform === 'darwin') return startMacDictation();
+    if (process.platform !== 'win32') return { ok: false, error: 'Dictation works on Windows and macOS only.' };
     if (process.env.NOTES_APP_DRY_DICTATE === '1') return { ok: true, method: 'windows-dictation', dryRun: true };
     try {
       if (win && !win.isDestroyed()) { win.show(); win.focus(); app.focus({ steal: true }); }

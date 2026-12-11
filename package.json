@@ -22,6 +22,7 @@
     "install:shortcuts": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-shortcuts.ps1",
     "test:ui": "node --test --test-timeout=25000 test/ui.test.js",
     "test:keys": "node --test --test-timeout=30000 test/native-keys.test.js",
+    "test:dictation": "node --test --test-timeout=60000 test/mac-dictation.test.js",
     "test:all": "pnpm typecheck && pnpm test && pnpm test:ui && pnpm test:keys && pnpm test:e2e",
     "build": "pnpm build:editor && pnpm build:docx && pnpm build:pdf && pnpm build:code && pnpm build:app",
     "build:editor": "esbuild src/editor/index.ts --bundle --format=iife --global-name=NotesEditor --target=chrome120 --minify --outfile=src/renderer/vendor/editor.bundle.js",

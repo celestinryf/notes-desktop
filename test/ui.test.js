@@ -2163,7 +2163,7 @@ test('books: a folder becomes a book with page tabs; pages turn, get added and r
   await page.click('.nav-item[data-view="all"]');
 });
 
-test('speech: read aloud speaks the note and stops; dictation hands off to Windows', async () => {
+test('speech: read aloud speaks the note and stops; dictation hands off to the system (Windows or macOS)', async () => {
   await clickRow("Gamma (copy)");
   await waitForDom(() => document.getElementById('titleInput').value === 'Gamma (copy)');
   const voices = await page.evaluate(() => (window.speechSynthesis ? window.speechSynthesis.getVoices().length : -1));
@@ -2191,7 +2191,8 @@ test('speech: read aloud speaks the note and stops; dictation hands off to Windo
   if (options.length > 1) await waitFor('voice persisted', () => readNotes().settings.ttsVoice === options[1]);
 
   const res = await page.evaluate(() => window.notesApi.app.dictate());
-  assert.deepEqual(res, process.platform === 'win32' ? { ok: true, method: 'windows-dictation', dryRun: true } : { ok: false, error: 'Dictation is only wired up for Windows here.' });
+  assert.deepEqual(res, { ok: true, method: MAC ? 'macos-dictation' : 'windows-dictation', dryRun: true });
+  assert.match(await page.textContent('#dictationHelp'), MAC ? /^Dictation uses the dictation built into macOS/ : /^Dictation uses Windows speech recognition/);
 });
 
 test('writing column: alignment and width settings move and size the block', async () => {
