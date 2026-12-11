@@ -722,7 +722,9 @@ function gitErrorText(raw: string | null) {
   return { text: known ? known[1] : /^(push|sync) failed/.test(raw) ? 'The sync failed.' : 'History could not save a version.', details: raw };
 }
 
-const isRecycleBinPath = (p: string | null | undefined) => !!p && /^[a-z]:[\\/]\$recycle\.bin[\\/]/i.test(p);
+const WINDOWS_BIN = /^[a-z]:[\\/]\$recycle\.bin[\\/]/i;
+const MAC_TRASH = /^\/(?:.+\/)?(?:\.Trash|\.Trashes\/\d+)\/[^/]+$/;
+const isRecycleBinPath = (p: string | null | undefined) => !!p && (WINDOWS_BIN.test(p) || MAC_TRASH.test(p));
 const isLinkedFile = (n: { vaultId: string | null, filePath: string | null }) => !n.vaultId && !!n.filePath;
 
 const tenths = (n: number) => Math.round(n * 10) / 10;

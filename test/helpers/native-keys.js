@@ -21,8 +21,11 @@ async function waitUntil(label, check, timeoutMs = 5000) {
   throw new Error('Timed out: ' + label);
 }
 
+const BACKSPACE = 'backspace';
+const MAC_BACKSPACE_CODE = 51;
+
 function sendKeysText(key, mods) {
-  return (mods.shift ? '+' : '') + (mods.alt ? '%' : '') + '^' + key;
+  return (mods.shift ? '+' : '') + (mods.alt ? '%' : '') + '^' + (key === BACKSPACE ? '{BACKSPACE}' : key);
 }
 
 function appleScriptLines(pid, key, mods) {
@@ -31,13 +34,13 @@ function appleScriptLines(pid, key, mods) {
     'tell application "System Events"',
     'set frontmost of (first process whose unix id is ' + Number(pid) + ') to true',
     'delay 0.3',
-    'keystroke "' + key + '" using {' + using.join(', ') + '}',
+    (key === BACKSPACE ? 'key code ' + MAC_BACKSPACE_CODE : 'keystroke "' + key + '"') + ' using {' + using.join(', ') + '}',
     'end tell',
   ];
 }
 
 function pressNative(pid, key, mods = {}) {
-  if (!/^[a-z,]$/.test(key)) throw new Error('pressNative takes one lowercase letter or a comma, got ' + JSON.stringify(key));
+  if (!/^[a-z,]$/.test(key) && key !== BACKSPACE) throw new Error('pressNative takes one lowercase letter, a comma or backspace, got ' + JSON.stringify(key));
   if (MAC) {
     execFileSync('osascript', appleScriptLines(pid, key, mods).flatMap((line) => ['-e', line]), { stdio: ['ignore', 'pipe', 'pipe'] });
     return;
@@ -102,8 +105,12 @@ async function observe(app, page) {
     findOpen: !document.getElementById('findBar').classList.contains('hidden'),
     matchCase: document.getElementById('findCaseBtn').getAttribute('aria-pressed') === 'true',
     searchText: document.getElementById('searchInput').value,
+<<<<<<< HEAD
     bodyText: (document.querySelector('#richEditor .ProseMirror') || {}).textContent || '',
     sourceShown: !document.getElementById('bodyInput').classList.contains('hidden'),
+=======
+    trashCount: Number(document.getElementById('countTrash').textContent) || 0,
+>>>>>>> 70c56bf (feat(mac): send trashed file notes to the macOS Trash, and Cmd+Backspace trashes)
   }));
   return Object.assign(win, dom);
 }
@@ -118,6 +125,7 @@ async function ensureNote(page) {
   if (!(await page.isVisible('#titleInput'))) await newNoteWithText(page, 'Keys note');
 }
 
+<<<<<<< HEAD
 async function typeTwoStepsInBody(page) {
   await newNoteWithText(page, 'Undo note');
   await page.click('#richEditor .ProseMirror');
@@ -125,6 +133,11 @@ async function typeTwoStepsInBody(page) {
   await sleep(1200);
   await page.keyboard.type(' second');
   await waitUntil('both steps are in the body', async () => (await page.textContent('#richEditor .ProseMirror')) === 'first second');
+=======
+async function noteOutsideTextBoxes(ctx) {
+  await newNoteWithText(ctx.page, 'Trash by key');
+  await ctx.page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
+>>>>>>> 70c56bf (feat(mac): send trashed file notes to the macOS Trash, and Cmd+Backspace trashes)
 }
 
 async function openSettings(page) {
@@ -170,6 +183,13 @@ const stays = (obs) => [
 ].filter(Boolean);
 
 const CASES = [
+  {
+    name: 'Cmd+Backspace outside a text box on a Mac moves the open note to the trash',
+    platform: 'darwin',
+    setup: noteOutsideTextBoxes,
+    key: BACKSPACE,
+    check: (obs, before) => stays(obs).concat(obs.trashCount === before.trashCount + 1 ? [] : ['the trash went from ' + before.trashCount + ' to ' + obs.trashCount + ' notes']),
+  },
   {
     name: 'R with no web page open reloads nothing',
     setup: (ctx) => ensureNote(ctx.page),

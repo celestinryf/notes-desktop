@@ -262,3 +262,28 @@ test('deleting a live note forever whose file is already gone still drops it', (
   assert.equal(store.destroy(n.id), true);
   assert.equal(store.get(n.id), null);
 });
+
+test('on a Mac a note whose file went to the Trash comes back from it, and is forgotten once the Trash is emptied', { skip: process.platform !== 'darwin' && 'the Trash paths are macOS paths' }, () => {
+  const { store, has } = homeStore();
+  const trash = path.join(tmpDir('notes-home-trash-'), '.Trash');
+  fs.mkdirSync(trash);
+  const n = store.create({ title: 'Bin me', body: 'x' });
+  const from = n.filePath;
+  const binPath = path.join(trash, 'Bin me.md');
+  fs.renameSync(from, binPath);
+  store.trash(n.id, { recycled: true, from, binPath });
+  assert.equal(store.get(n.id).filePath, binPath);
+  assert.ok(store.get(n.id).trashedAt);
+
+  store.restore(n.id);
+  assert.ok(has('Bin me.md'));
+  assert.ok(!fs.existsSync(binPath));
+  assert.ok(!store.get(n.id).trashedAt);
+
+  const back = store.get(n.id).filePath;
+  fs.renameSync(back, binPath);
+  store.trash(n.id, { recycled: true, from: back, binPath });
+  fs.rmSync(binPath);
+  assert.equal(store.forgetEmptiedBin(), 1);
+  assert.ok(!store.get(n.id));
+});

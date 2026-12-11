@@ -20,7 +20,7 @@ import { VaultManager } from './vaults.mts';
 import { drawIconBitmap } from './icon.mts';
 import os from 'node:os';
 import * as H from './shared/helpers.mts';
-import { fileManagerName, isMacPlatform } from './shared/primary-key.mts';
+import { fileManagerName, isMacPlatform, systemBinOf } from './shared/primary-key.mts';
 import * as convert from './convert.mts';
 import { runWorker } from './run-worker.mts';
 import * as crafts from './craft-host.mts';
@@ -179,7 +179,7 @@ function main() {
     linkedFiles: () => store.textFilesOutsideHome(),
     keptOut: () => store.keptOutOfHistory(),
     discardFile: async (absPath) => {
-      if (USE_RECYCLE_BIN && process.platform === 'win32') { try { await shell.trashItem(absPath); return; } catch (_) {  } }
+      if (USE_RECYCLE_BIN && systemBinOf(process.platform)) { try { await shell.trashItem(absPath); return; } catch (err) { console.error('[git] the file could not go to the ' + systemBinOf(process.platform) + ', so it is deleted:', err); } }
       fs.rmSync(absPath, { force: true });
     },
     onPulled: async (pulled) => {

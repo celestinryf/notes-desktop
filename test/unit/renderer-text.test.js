@@ -68,19 +68,26 @@ const linkedFile = { vaultId: null, filePath: 'C:/elsewhere/report.md' };
 const notesTrash = { vaultId: 'v-home', filePath: 'C:/Notes/.trash/Plan.md' };
 const inBin = { vaultId: 'v-home', filePath: 'C:/$Recycle.Bin/S-1/Plan.md' };
 
-test('trashLabel names the Recycle Bin only where Notes uses it', () => {
-  assert.equal(trashLabel(vaultFile, true), 'Move to Recycle Bin');
-  assert.equal(trashLabel(vaultFile, false), 'Move to trash', 'a Mac has no Recycle Bin, and Notes keeps the file in its own trash');
-  assert.equal(trashLabel(plainNote, true), 'Move to trash');
-  assert.equal(trashLabel(plainNote, false), 'Move to trash');
-  assert.equal(trashLabel(linkedFile, true), 'Remove from Notes');
-  assert.equal(trashLabel(linkedFile, false), 'Remove from Notes');
+const inMacTrash = { vaultId: 'v-home', filePath: '/Users/ana/.Trash/Plan.md' };
+
+test('trashLabel names the system bin only where Notes uses one', () => {
+  assert.equal(trashLabel(vaultFile, 'Recycle Bin'), 'Move to Recycle Bin');
+  assert.equal(trashLabel(vaultFile, 'Trash'), 'Move to Trash', 'a Mac moves the file to its Trash');
+  assert.equal(trashLabel(vaultFile, null), 'Move to trash', 'with no system bin, Notes keeps the file in its own trash');
+  for (const bin of ['Recycle Bin', 'Trash', null]) {
+    assert.equal(trashLabel(plainNote, bin), 'Move to trash', String(bin));
+    assert.equal(trashLabel(linkedFile, bin), 'Remove from Notes', String(bin));
+  }
 });
 
-test('trashedMessage tells where the note went, and blames the Recycle Bin only where there is one', () => {
-  assert.equal(trashedMessage(vaultFile, notesTrash, 'Plan', true), "Moved \"Plan\" to Notes' Trash. It could not go to the Recycle Bin.");
-  assert.equal(trashedMessage(vaultFile, notesTrash, 'Plan', false), 'Moved "Plan" to trash');
-  assert.equal(trashedMessage(vaultFile, inBin, 'Plan', true), 'Moved "Plan" to the Recycle Bin');
-  assert.equal(trashedMessage(plainNote, plainNote, 'Plan', false), 'Moved "Plan" to trash');
-  assert.equal(trashedMessage(linkedFile, null, 'Plan', false), 'Removed "Plan" from Notes. The file is still on disk.');
+test('trashedMessage tells where the note went, and names the bin of this system', () => {
+  assert.equal(trashedMessage(vaultFile, notesTrash, 'Plan', 'Recycle Bin'), "Moved \"Plan\" to Notes' Trash. It could not go to the Recycle Bin.");
+  assert.equal(trashedMessage(vaultFile, notesTrash, 'Plan', 'Trash'), "Moved \"Plan\" to Notes' Trash. It could not go to the Trash.");
+  assert.equal(trashedMessage(vaultFile, notesTrash, 'Plan', null), 'Moved "Plan" to trash');
+  assert.equal(trashedMessage(vaultFile, inBin, 'Plan', 'Recycle Bin'), 'Moved "Plan" to the Recycle Bin');
+  assert.equal(trashedMessage(vaultFile, inMacTrash, 'Plan', 'Trash'), 'Moved "Plan" to the Trash');
+  assert.equal(trashedMessage(vaultFile, null, 'Plan', 'Trash'), 'Sent "Plan" to the Trash. Restore it from there if you need it back.');
+  assert.equal(trashedMessage(vaultFile, null, 'Plan', 'Recycle Bin'), 'Sent "Plan" to the Recycle Bin. Restore it from there if you need it back.');
+  assert.equal(trashedMessage(plainNote, plainNote, 'Plan', null), 'Moved "Plan" to trash');
+  assert.equal(trashedMessage(linkedFile, null, 'Plan', 'Trash'), 'Removed "Plan" from Notes. The file is still on disk.');
 });

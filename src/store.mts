@@ -4,16 +4,17 @@ import crypto from 'node:crypto';
 import * as H from './shared/helpers.mts';
 import { isObjectLike, isRecord } from './shared/helpers.mts';
 import * as Themes from './shared/themes.mts';
-import { isMacPlatform } from './shared/primary-key.mts';
+import { isMacPlatform, systemBinOf } from './shared/primary-key.mts';
 import * as F from './files.mts';
 import * as L from './lock.mts';
 import * as FM from './shared/front-matter.mts';
 import { VaultLinker, nameHints } from './vault-links.mts';
-import { restoreFromBin, removeFromBin, binRecordOf, binReachable } from './recycle-bin.mts';
+import { restoreFromBin, removeFromBin, forgetBinRecord, binReachable } from './recycle-bin.mts';
 import type { Recycled } from './recycle-bin.mts';
 import { DEFAULT_TEX_OPTIONS, texOptionsFrom, texOptionsPatch } from './tex-build.mts';
 
 const SCHEMA_VERSION = 2;
+const BIN_NAME = systemBinOf(process.platform) || 'Recycle Bin';
 const TAGS_IN_FILES_VERSION = 2;
 const MAX_BACKUPS = 10;
 const BACKUP_MIN_INTERVAL_MS = 10 * 60 * 1000;
@@ -1194,7 +1195,7 @@ class Store {
   update(id: string, patch?: NoteUpdate) {
     const note = this.get(id);
     if (!note) return null;
-    if (this.recycling.has(id)) throw Object.assign(new Error('This note is moving to the Recycle Bin.'), { code: 'EBUSY' });
+    if (this.recycling.has(id)) throw Object.assign(new Error('This note is moving to the ' + BIN_NAME + '.'), { code: 'EBUSY' });
     patch = patch || {};
     const before = Object.assign({}, note, { tags: note.tags.slice() });
     let changed = false;
@@ -2289,7 +2290,7 @@ class Store {
     if (!note || !note.trashedAt) return note;
     const v = note.vaultId ? this.getVault(note.vaultId) : null;
     const inBin = !!note.filePath && H.isRecycleBinPath(note.filePath);
-    if (inBin && note.filePath && !fs.existsSync(note.filePath)) throw Object.assign(new Error('This note is no longer in the Recycle Bin.'), { code: 'EGONE' });
+    if (inBin && note.filePath && !fs.existsSync(note.filePath)) throw Object.assign(new Error('This note is no longer in the ' + BIN_NAME + '.'), { code: 'EGONE' });
     const origin = note.trashedFrom || (v && note.filePath ? path.join(v.path, path.basename(note.filePath)) : null);
     if (note.vaultId && note.filePath && origin && fs.existsSync(note.filePath) && (inBin || /[\\/]\.trash[\\/]/.test(note.filePath))) {
       const dir = path.dirname(origin);
@@ -2311,7 +2312,7 @@ class Store {
         live.filePath = wasAt; live.trashedFrom = wasFrom; live.folderId = wasFolder; live.trashedAt = live.trashedAt || note.trashedAt;
         throw err;
       }
-      if (inBin) fs.rmSync(binRecordOf(wasAt), { force: true });
+      if (inBin) forgetBinRecord(wasAt);
       return restored;
     }
     return this._change({ notes: [note] }, () => {
