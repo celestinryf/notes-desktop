@@ -82,24 +82,15 @@ test('macOS: no two items share a shortcut, and none takes the shortcut of a sta
 
 test('macOS: only Notes commands, Undo and Redo set their own shortcut', () => {
   const ids = withShortcut(appMenuTemplate(options())).map((i) => i.id).sort();
-  assert.deepEqual(ids, ['full-screen', 'redo', 'undo', ...MENU_COMMAND_LIST.map((c) => c.id)].sort());
+  assert.deepEqual(ids, ['redo', 'undo', ...MENU_COMMAND_LIST.map((c) => c.id)].sort());
 });
 
-test('macOS: Full Screen is one plain item on Control+Cmd+F, not the role macOS 26 lists twice, and it toggles the window under the menu', () => {
+test('macOS: View has no Full Screen item of its own, so the one macOS adds (Enter Full Screen) is the only one', () => {
   const template = appMenuTemplate(options());
-  const items = flatten(template).filter((i) => i.id === 'full-screen');
-  assert.equal(items.length, 1);
-  const [item] = items;
-  assert.deepEqual([item.label, item.accelerator, item.role], ['Enter or leave full screen', 'Control+Command+F', undefined]);
   assert.ok(!roles(template).includes('togglefullscreen'));
-  assert.ok(submenuOf(template, 'View').includes(item));
-  let full = false;
-  const win = { isFullScreen: () => full, setFullScreen: (on) => { full = on; } };
-  item.click(item, win);
-  assert.equal(full, true);
-  item.click(item, win);
-  assert.equal(full, false);
-  assert.doesNotThrow(() => item.click(item, undefined));
+  assert.ok(!flatten(template).some((i) => /full ?screen/i.test(String(i.label || ''))));
+  const view = submenuOf(template, 'View');
+  assert.notEqual(view[view.length - 1].type, 'separator', 'View does not end in a separator');
 });
 
 test('macOS: Hide Notes is a plain item with no shortcut that calls hide', () => {

@@ -7,12 +7,6 @@ type AppMenuOptions = { platform: NodeJS.Platform, appName: string, devTools: bo
 type MenuApi = { buildFromTemplate: (template: MenuTemplate) => Electron.Menu, setApplicationMenu: (menu: Electron.Menu | null) => void };
 
 const separator: Electron.MenuItemConstructorOptions = { type: 'separator' };
-const fullScreen: Electron.MenuItemConstructorOptions = {
-  id: 'full-screen',
-  label: 'Enter or leave full screen',
-  accelerator: 'Control+Command+F',
-  click: (_item, focused) => { if (focused) focused.setFullScreen(!focused.isFullScreen()); },
-};
 
 function commandItems(entries: MenuEntry[], run: (id: string) => void): MenuTemplate {
   return entries.map((entry) => (entry === 'separator' ? separator : { id: entry.id, label: entry.label, accelerator: macAccelerator(entry.keys), click: () => run(entry.id) }));
@@ -56,7 +50,7 @@ function appMenuTemplate(o: AppMenuOptions): MenuTemplate | null {
         ...commands(MENU_COMMANDS.edit),
       ],
     },
-    { label: 'View', submenu: [...commands(MENU_COMMANDS.view), separator, ...develop, fullScreen] },
+    { label: 'View', submenu: [...commands(MENU_COMMANDS.view), ...(develop.length ? [separator, ...develop] : [])] },
     {
       label: 'Window',
       role: 'window',
