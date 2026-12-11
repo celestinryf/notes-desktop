@@ -5,7 +5,6 @@ type MenuTemplate = Electron.MenuItemConstructorOptions[];
 type EditCommand = MainEvents['app:editCommand'][0];
 type AppMenuOptions = { platform: NodeJS.Platform, appName: string, devTools: boolean, hide: () => void, run: (id: string) => void, edit: (command: EditCommand) => void };
 type MenuApi = { buildFromTemplate: (template: MenuTemplate) => Electron.Menu, setApplicationMenu: (menu: Electron.Menu | null) => void };
-type MacDefaults = { setUserDefault: (key: string, type: 'boolean', value: boolean) => void };
 
 const separator: Electron.MenuItemConstructorOptions = { type: 'separator' };
 
@@ -65,8 +64,7 @@ function appMenuTemplate(o: AppMenuOptions): MenuTemplate | null {
   ];
 }
 
-function installAppMenu(menu: MenuApi, o: AppMenuOptions, defaults: MacDefaults) {
-  if (o.platform === 'darwin') defaults.setUserDefault('NSFullScreenMenuItemEverywhere', 'boolean', false);
+function installAppMenu(menu: MenuApi, o: AppMenuOptions) {
   const template = appMenuTemplate(o);
   menu.setApplicationMenu(template ? menu.buildFromTemplate(template) : null);
 }
