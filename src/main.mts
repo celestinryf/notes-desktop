@@ -1551,8 +1551,22 @@ function main() {
   handle('app:openDataFolder', () => shell.openPath(DATA_DIR));
   handle('app:openExternal', (_e, url) => { if (H.isOpenableLink(url)) shell.openExternal(url); });
 
-  handle('app:exportNote', async (_e, id) => {
+  async function noteMarkdown(id: string) {
     const out = store.exportNote(id);
+    const note = store.get(id);
+    return out && note ? convert.exportMarkdown(note, out) : null;
+  }
+
+  handle('app:noteMarkdown', async (_e, id) => {
+    try {
+      const out = await noteMarkdown(id);
+      return out ? { ok: true, ...out } : { ok: false, error: 'That note is gone.' };
+    } catch (err) { return { ok: false, error: err.message }; }
+  });
+
+  handle('app:exportNote', async (_e, id) => {
+    let out;
+    try { out = await noteMarkdown(id); } catch (err) { return { ok: false, error: err.message }; }
     if (!out) return { ok: false };
     const { canceled, filePath } = await saveDialog({
       title: 'Export note as Markdown',
@@ -1561,7 +1575,7 @@ function main() {
     });
     if (canceled || !filePath) return { ok: false, canceled: true };
     fs.writeFileSync(filePath, out.content, 'utf8');
-    return { ok: true, filePath };
+    return { ok: true, filePath, warning: out.warning };
   });
 
   handle('app:copy', async (_e, data) => {

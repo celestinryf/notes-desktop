@@ -20,6 +20,8 @@ interface SharingDeps {
   stopLive: () => Promise<unknown>;
 }
 
+const BODY_EXPORTS = ['copy-html', 'copy-text', 'email', 'pdf', 'html'];
+
 export function createSharing({ api, flushSave, closeFind, GUEST, exportOfCurrent, exportCurrent, startLiveHost, openLiveDialog, stopLive }: SharingDeps) {
   function syncShareMenu() {
     const n = state.current;
@@ -27,6 +29,8 @@ export function createSharing({ api, flushSave, closeFind, GUEST, exportOfCurren
     el.shareReveal.classList.toggle('hidden', !n.filePath);
     el.shareLiveHost.classList.toggle('hidden', !!n.live || !!n.locked || (!!n.filePath && !n.home));
     el.shareLiveStop.classList.toggle('hidden', !n.live);
+    const textless = H.holdsNoText(n);
+    for (const action of BODY_EXPORTS) el.shareMenu.querySelector('[data-action="' + action + '"]')?.classList.toggle('hidden', textless);
   }
 
   function openShareMenu() {
@@ -48,8 +52,15 @@ export function createSharing({ api, flushSave, closeFind, GUEST, exportOfCurren
     if (!state.current || state.current.id !== note.id) return;
     note = state.current;
     const titleLine = note.title ? note.title + '\n\n' : '';
+    if (BODY_EXPORTS.includes(action) && H.holdsNoText(note)) { toast('Notes holds no text for this file. Use Copy as Markdown or Save as Markdown.'); return; }
     try {
-      if (action === 'copy-md') { await api.app.copy({ text: H.noteToMarkdown(note) }); toast('Copied as Markdown'); }
+      if (action === 'copy-md' && note.filePath) {
+        const r = await api.app.noteMarkdown(note.id);
+        if (!r.ok) { toast('Could not copy: ' + r.error); return; }
+        await api.app.copy({ text: r.content });
+        toast('Copied as Markdown.' + (r.warning ? ' ' + r.warning : ''));
+      }
+      else if (action === 'copy-md') { await api.app.copy({ text: H.noteToMarkdown(note) }); toast('Copied as Markdown'); }
       else if (action === 'copy-text') { await api.app.copy({ text: titleLine + H.plainTextFromMarkdown(el.bodyInput.value) }); toast('Copied as plain text'); }
       else if (action === 'copy-html') { await api.app.copy({ text: H.noteToMarkdown(note), html: (note.title ? '<h1>' + escapeHtml(note.title) + '</h1>' : '') + currentHtml({ formulasAsTex: true }) }); toast('Copied as rich text'); }
       else if (action === 'copy-note-link') { await api.app.copy({ text: '[' + (H.deriveTitle(note) || 'Note') + '](note://' + note.id + ')' }); toast('Copied. Paste it into another note to link here.'); }

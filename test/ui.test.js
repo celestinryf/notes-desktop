@@ -10,6 +10,7 @@ const ROOT = path.resolve(__dirname, '..');
 const ELECTRON_PATH = require('electron');
 const { tmpDir } = require('./helpers/tmp');
 const { quitApp } = require('./helpers/quit-app');
+const { makePdf, GUIDE, GUIDE_MD } = require('./helpers/pdf-fixture');
 const { readLibrary } = require('../src/store.mts');
 const { deriveTitle } = require('../src/shared/helpers.mts');
 const dataDir = tmpDir('notes-ui-');
@@ -1637,6 +1638,39 @@ test('share: copy as Markdown, rich text and plain text; email via mailto; save 
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), true);
   await fillBody('pure text');
   await waitFor('body restored', () => findNote('Gamma (copy)').body === 'pure text');
+});
+
+test('share a PDF note: Markdown items convert the PDF, and items that would export an empty body are hidden', { timeout: 60000 }, async () => {
+  const dir = tmpDir('notes-ui-pdf-md-');
+  const pdfPath = await makePdf(path.join(dir, 'Project Guide.pdf'), GUIDE);
+  const mdPath = path.join(dir, 'Project Guide.md');
+  await app.evaluate(({ dialog }, out) => {
+    dialog.showSaveDialog = async (_w, opts) => ({ canceled: false, filePath: /Markdown/.test(opts.title) ? out : '' });
+  }, mdPath);
+  await page.evaluate((p) => window.notesApi.files.link([p]), pdfPath);
+  await waitFor('pdf linked', () => readNotes().notes.some((n) => n.filePath === pdfPath));
+  await page.click('.nav-item[data-view="all"]');
+  await waitFor('pdf listed', () => revealRow({ text: 'Project Guide.pdf' }), 8000);
+  await clickRow('Project Guide.pdf');
+  await waitForDom(() => document.getElementById('titleInput').value === 'Project Guide.pdf');
+
+  await page.keyboard.press('ControlOrMeta+Shift+s');
+  await page.waitForSelector('#shareMenu:not(.hidden)');
+  const shown = await page.$$eval('#shareMenu button[data-action]', (bs) => bs.filter((b) => !b.classList.contains('hidden')).map((b) => b.dataset.action));
+  for (const hidden of ['copy-html', 'copy-text', 'email', 'pdf', 'html']) assert.ok(!shown.includes(hidden), hidden + ' is hidden for a PDF: ' + shown);
+  assert.ok(shown.includes('copy-md') && shown.includes('md'), 'both Markdown items stay: ' + shown);
+
+  await page.click('#shareMenu [data-action="md"]');
+  await waitFor('markdown written', () => fs.existsSync(mdPath), 20000);
+  assert.equal(fs.readFileSync(mdPath, 'utf8'), GUIDE_MD);
+  await waitForDom(() => /Exported to/.test(document.getElementById('toast').textContent));
+
+  await app.evaluate(({ clipboard }) => clipboard.writeText(''));
+  await page.keyboard.press('ControlOrMeta+Shift+s');
+  await page.waitForSelector('#shareMenu:not(.hidden)');
+  await page.click('#shareMenu [data-action="copy-md"]');
+  await waitFor('converted markdown on clipboard', () => app.evaluate(({ clipboard }) => clipboard.readText()).then((t) => t === GUIDE_MD), 20000);
+  await removeFromNotes([pdfPath]);
 });
 
 test('locking: a password locks the note, the file holds no plaintext, wrong password is refused, hiding the app relocks', { timeout: 60000 }, async () => {

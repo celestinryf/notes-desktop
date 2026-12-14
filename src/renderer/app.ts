@@ -2682,7 +2682,8 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
       const id = state.currentId;
       if (!id) return;
       const res = await api.app.exportNote(id);
-      if (res.ok) toast('Exported to ' + res.filePath);
+      if (res.ok) toast('Exported to ' + res.filePath + (res.warning ? '. ' + res.warning : ''));
+      else if (res.error) toast('Export failed: ' + res.error);
     } catch (err) {
       toast('Export failed: ' + (err.message || err));
     }

@@ -9,7 +9,7 @@ const TEXT_EXT = new Set(['md', 'markdown', 'mdx', 'txt', 'text', 'tex', 'latex'
   'java', 'kt', 'c', 'h', 'cpp', 'hpp', 'cc', 'cs', 'swift', 'php', 'sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd', 'sql',
   'lua', 'luau', 'r', 'm', 'pl', 'url', 'gitignore', 'gitattributes', 'editorconfig', 'dockerfile', 'makefile']);
 
-import { extOf, MAX_TEXT_BYTES, WORD_EXT, OOXML_EXT, IMAGE_EXT, IMAGE_MIME, SHEET_EXT, ZIP_DOC_EXT } from './shared/helpers.mts';
+import { extOf, TEXTED_KINDS, MAX_TEXT_BYTES, WORD_EXT, OOXML_EXT, IMAGE_EXT, IMAGE_MIME, SHEET_EXT, ZIP_DOC_EXT } from './shared/helpers.mts';
 import * as markitdown from './markitdown.mts';
 import { runWorker } from './run-worker.mts';
 
@@ -178,7 +178,6 @@ async function readOfficeText(filePath: string) {
   return out;
 }
 
-const TEXTED_KINDS = new Set(['text', 'docx', 'sheet']);
 async function readNoteText(kind: FileKind | null, filePath: string) {
   if (kind === 'text') return readText(filePath);
   if (kind === 'docx') return readDocxText(filePath);

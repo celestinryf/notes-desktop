@@ -2,9 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runWorker } from './run-worker.mts';
 import { extOf, readText, readDocumentBuffer, readDocxText } from './files.mts';
-import { OOXML_EXT, ZIP_DOC_EXT } from './shared/helpers.mts';
+import { OOXML_EXT, ZIP_DOC_EXT, fileNameOf, holdsNoText, safeFilename, stemOf } from './shared/helpers.mts';
 import { SPACED_DEST, addSpacedImages, spacedImageDest } from './shared/spaced-images.mts';
 import * as markitdown from './markitdown.mts';
+import { escapeMarkdownLine, fence } from './markdown-escape.mts';
+import { pdfPagesToMarkdown } from './pdf-markdown.mts';
+import type { PdfPage } from './pdf-markdown.mts';
 import { createRequire } from 'node:module';
 import type MarkdownIt from 'markdown-it';
 import type { Token } from 'markdown-it';
@@ -68,26 +71,12 @@ const FORMULA_LOSS: Record<string, string> = {
   docx: 'Formulas stay as TeX between dollar signs; Word does not draw them.',
 };
 
-function escapeMarkdownLine(line: string) {
-  return line
-    .replace(/[\\`*_[\]<>|~&]/g, '\\$&')
-    .replace(/^(\s*)([#>+=-])/, '$1\\$2')
-    .replace(/^(\s*)(\d+)([.)])/, '$1$2\\$3')
-    .replace(/^[ \t]+/, (m: string) => '&nbsp;'.repeat(m.replace(/\t/g, '    ').length));
-}
-
 function textToMarkdown(text: string) {
   return String(text).replace(/\r\n?/g, '\n').split(/\n[ \t]*(?:\n[ \t]*)*\n/)
     .map((p) => p.replace(/^\n+|\n+$/g, ''))
     .filter((p) => p.trim())
     .map((p) => escapeMathOpeners(p.split('\n').map(escapeMarkdownLine).join('\\\n')))
     .join('\n\n') + '\n';
-}
-
-function fence(text: string, lang: string) {
-  const longest = Math.max(2, ...(String(text).match(/`+/g) || []).map((m) => m.length));
-  const f = '`'.repeat(longest + 1);
-  return f + (lang || '') + '\n' + String(text).replace(/\n$/, '') + '\n' + f + '\n';
 }
 
 type Turndown = { turndown: (html: string) => string, use: (plugin: unknown) => void, remove: (tags: string[]) => void };
@@ -138,13 +127,19 @@ async function docxToHtml(filePath: string, convertImage?: ImageConverter | null
 
 async function pdfToMarkdown(filePath: string) {
   if (fs.statSync(filePath).size > MAX_PDF_BYTES) throw new Error('This PDF is larger than 100 MB.');
-  const res = await runWorker<{ pages: string[][] }>('pdf-text-worker.mts', { bytes: fs.readFileSync(filePath) }, PDF_TIMEOUT_MS, 'Reading the PDF took too long.');
+  const res = await runWorker<{ pages: PdfPage[] }>('pdf-text-worker.mts', { bytes: fs.readFileSync(filePath) }, PDF_TIMEOUT_MS, 'Reading the PDF took too long.');
   if (!res.ok) throw new Error(res.error);
-  const empty = res.pages.filter((p) => !p.length).length;
-  if (empty === res.pages.length) throw new Error('This PDF has no text to convert; it is probably scanned pages. Converting it needs OCR, which Notes does not do.');
-  const markdown = res.pages.flat().map((p) => textToMarkdown(p).trim()).join('\n\n') + '\n';
-  const warning = empty ? empty + (empty === 1 ? ' page has' : ' pages have') + ' no text (probably scanned) and ' + (empty === 1 ? 'is' : 'are') + ' missing.' : '';
+  const { markdown, emptyPages } = pdfPagesToMarkdown(res.pages);
+  if (!markdown.trim()) throw new Error('This PDF has no text to convert; it is probably scanned pages. Converting it needs OCR, which Notes does not do.');
+  const warning = emptyPages ? emptyPages + (emptyPages === 1 ? ' page has' : ' pages have') + ' no text (probably scanned) and ' + (emptyPages === 1 ? 'is' : 'are') + ' missing.' : '';
   return { markdown, warning };
+}
+
+async function exportMarkdown(note: Note, plain: { filename: string, content: string }) {
+  if (!isFileNote(note) || !holdsNoText(note)) return { ...plain, warning: '' };
+  if (!options(note).some((o) => o.to === 'md')) throw new Error('Notes cannot turn this kind of file into Markdown.');
+  const { markdown, warning } = await toMarkdown(note);
+  return { filename: safeFilename(stemOf(fileNameOf(note.filePath))) + '.md', content: markdown, warning };
 }
 
 const urlSegment = (s: string) => encodeURIComponent(s).replace(/[()]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
@@ -562,4 +557,4 @@ async function convertFile(note: Note | null, to: string, print: Printers) {
   return { filePath: writeNew(dir, base, to, data), warning };
 }
 
-export { FORMATS, sourceOf, options, convertFile, toMarkdown, textToMarkdown, markdownBlocks, blocksToText, htmlDocument, escHtml, imageInfo, isInside, inlinePicturesOnly, writeNew };
+export { FORMATS, sourceOf, options, convertFile, toMarkdown, exportMarkdown, textToMarkdown, markdownBlocks, blocksToText, htmlDocument, escHtml, imageInfo, isInside, inlinePicturesOnly, writeNew };

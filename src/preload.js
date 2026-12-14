@@ -204,6 +204,7 @@ const notesApi = {
     openDataFolder: invoke('app:openDataFolder'),
     openExternal: invoke('app:openExternal'),
     exportNote: invoke('app:exportNote'),
+    noteMarkdown: invoke('app:noteMarkdown'),
     exportAll: invoke('app:exportAll'),
     importMarkdown: invoke('app:importMarkdown'),
     historyVersions: invoke('history:versions'),

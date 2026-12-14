@@ -158,6 +158,8 @@ interface GithubRepo { name: string; fullName: string; cloneUrl: string; fromNot
 type GithubRepoResult = { ok: true; repo: GithubRepo } | { ok: false; error: string; rejected?: boolean };
 type GithubReposResult = { ok: true; repos: GithubRepo[] } | { ok: false; error: string; rejected?: boolean };
 type FileResult = { ok: true; filePath: string } | { ok: false; error?: string; canceled?: boolean };
+type ExportResult = { ok: true; filePath: string; warning: string } | { ok: false; error?: string; canceled?: boolean };
+type NoteMarkdownResult = { ok: true; filename: string; content: string; warning: string } | { ok: false; error: string };
 type PrintResult = { ok: boolean; error?: string | null; dry?: boolean };
 type EmailResult = { ok: true; truncated: boolean } | { ok: false; error: string };
 interface LiveStatus {
@@ -264,7 +266,8 @@ interface IpcContract {
   'app:dictate': () => { ok: boolean; method?: string; dryRun?: boolean; error?: string };
   'app:openDataFolder': () => string;
   'app:openExternal': (url: string) => void;
-  'app:exportNote': (id: string) => FileResult;
+  'app:exportNote': (id: string) => ExportResult;
+  'app:noteMarkdown': (id: string) => NoteMarkdownResult;
   'app:copy': (data: { text?: string; html?: string }) => boolean;
   'app:emailNote': (id: string) => EmailResult;
   'app:pdfPath': (id: string) => FileResult;
@@ -440,7 +443,7 @@ interface NotesApi {
     info: Invoker<'app:info'>; hide: Invoker<'app:hide'>; print: Invoker<'app:print'>; copy: Invoker<'app:copy'>; emailNote: Invoker<'app:emailNote'>;
     pdfPath: Invoker<'app:pdfPath'>; writePdf: Invoker<'app:writePdf'>; exportHtml: Invoker<'app:exportHtml'>; rendererReady: Invoker<'app:rendererReady'>;
     dictate: Invoker<'app:dictate'>; zoom: Invoker<'app:zoom'>; flushDone: () => void; trace: (event: string, fields?: TraceFields) => void; openDataFolder: Invoker<'app:openDataFolder'>; openExternal: Invoker<'app:openExternal'>;
-    exportNote: Invoker<'app:exportNote'>; exportAll: Invoker<'app:exportAll'>; importMarkdown: Invoker<'app:importMarkdown'>;
+    exportNote: Invoker<'app:exportNote'>; noteMarkdown: Invoker<'app:noteMarkdown'>; exportAll: Invoker<'app:exportAll'>; importMarkdown: Invoker<'app:importMarkdown'>;
     historyVersions: Invoker<'history:versions'>;
     updateStatus: Invoker<'update:status'>; updateCheck: Invoker<'update:check'>; updateApply: Invoker<'update:apply'>; titleBar: Invoker<'app:titleBar'>;
   };
