@@ -417,13 +417,17 @@ test('a dollar with no closer is not retried from inside, as in Pandoc', () => {
   assert.equal(render('$\\text{a $b$ c}$'), '<p>$\\text{a <M>b</M> c}$</p>\n');
 });
 
-test('escapeMathOpeners stays fast on a long run of dollars, with and without code spans', () => {
-  const s = 'x`$$`' + '$'.repeat(8000) + 'a$';
+test('escapeMathOpeners on a long run of dollars grows no faster than the square of its length, with and without code spans', () => {
+  const dollars = (n) => 'x`$$`' + '$'.repeat(n) + 'a$';
   const ends = new Map([[1, 5]]);
   for (const atomEnd of [undefined, (at) => ends.get(at) ?? -1]) {
-    const started = Date.now();
-    const out = M.escapeMathOpeners(s, atomEnd);
-    assert.ok(Date.now() - started < 2000, 'took ' + (Date.now() - started) + ' ms');
-    assert.equal(M.hasMath(out), false);
+    const bestOf = (s) => Math.min(...Array.from({ length: 3 }, () => {
+      const started = process.hrtime.bigint();
+      M.escapeMathOpeners(s, atomEnd);
+      return Number(process.hrtime.bigint() - started) / 1e6;
+    }));
+    const ratio = bestOf(dollars(8000)) / bestOf(dollars(2000));
+    assert.ok(ratio < 32, 'four times the dollars took ' + ratio.toFixed(1) + ' times as long');
+    assert.equal(M.hasMath(M.escapeMathOpeners(dollars(8000), atomEnd)), false);
   }
 });

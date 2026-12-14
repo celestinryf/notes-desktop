@@ -286,12 +286,18 @@ test('a paragraph marked only by an indented first line starts a new paragraph, 
 
 const manyPages = (count, makeLine) => Array.from({ length: count / 60 }, (_, p) => page(Array.from({ length: 60 }, (_, i) => makeLine(p * 60 + i, 100 + i * 10))));
 
-test('a paragraph running over hundreds of pages converts in linear time', () => {
-  const pages = manyPages(48000, (n, top) => line('word word word word word ' + n + ' wrap', top));
-  const started = Date.now();
-  const out = pdfPagesToMarkdown(pages).markdown;
-  const took = Date.now() - started;
-  assert.ok(took < 1500, 'took ' + took + ' ms');
+test('a paragraph running over hundreds of pages converts in linear time: four times the lines take well under sixteen times as long', () => {
+  const paragraph = (count) => manyPages(count, (n, top) => line('word word word word word ' + n + ' wrap', top));
+  const bestOf = (pages) => Math.min(...Array.from({ length: 5 }, () => {
+    const started = process.hrtime.bigint();
+    pdfPagesToMarkdown(pages);
+    return Number(process.hrtime.bigint() - started) / 1e6;
+  }));
+  const small = bestOf(paragraph(12000));
+  const large = paragraph(48000);
+  const ratio = bestOf(large) / small;
+  assert.ok(ratio < 10, 'four times the lines took ' + ratio.toFixed(1) + ' times as long');
+  const out = pdfPagesToMarkdown(large).markdown;
   assert.ok(out.startsWith('word word word word word 0 wrap word') && out.endsWith(' 47999 wrap\n'));
 });
 
