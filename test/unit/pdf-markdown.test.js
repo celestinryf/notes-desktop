@@ -1,9 +1,9 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const MarkdownIt = require('markdown-it');
 const { pdfPagesToMarkdown } = require('../../src/pdf-markdown.mts');
-const { escapeInline, codeSpan, fence } = require('../../src/markdown-escape.mts');
+const { escapeInline, escapeLineStart, codeSpan, fence } = require('../../src/markdown-escape.mts');
+const { renderMarkdown } = require('../../src/convert.mts');
 
 const span = (text, style = '') => ({ text, mono: style.includes('mono'), bold: style.includes('bold') });
 function line(content, top, opts = {}) {
@@ -177,23 +177,26 @@ function rng(seed) {
   };
 }
 
-const md = new MarkdownIt();
+const md = { render: (markdown) => renderMarkdown(markdown) };
 const ENTITIES = { '&lt;': '<', '&gt;': '>', '&amp;': '&', '&quot;': '"', '&#39;': "'" };
-const renderedText = (markdown) => md.render(markdown).replace(/<[^>]+>/g, ' ').replace(/&(lt|gt|amp|quot|#39);/g, (e) => ENTITIES[e]);
-const squash = (s) => s.replace(/\s+/g, '');
+const decode = (html) => html.replace(/&(lt|gt|amp|quot|#39);/g, (e) => ENTITIES[e]);
+const BLOCK_TAG = /<\/?(p|h[1-6]|ul|ol|li|pre|blockquote|table|tr|td|th|div|br|hr)\b[^>]*>/g;
+const renderedText = (markdown) => decode(md.render(markdown).replace(BLOCK_TAG, ' ').replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
 const LETTERS = 'abcdefghijklmnopqrstuvwxyzéüßж';
 const ANY = LETTERS + '0123456789*_`[]<>|~&#$+-!.():;\'"\\/@%^={}?,•';
+const pick = (rand, chars) => chars[Math.floor(rand() * chars.length)];
+const letters = (rand) => Array.from({ length: 1 + Math.floor(rand() * 8) }, () => pick(rand, LETTERS)).join('');
 
 function word(rand, first) {
   const len = 1 + Math.floor(rand() * 7);
-  let w = first ? LETTERS[Math.floor(rand() * LETTERS.length)] : '';
-  while (w.length < len) w += ANY[Math.floor(rand() * ANY.length)];
+  let w = first ? pick(rand, LETTERS) : '';
+  while (w.length < len) w += pick(rand, ANY);
   return w;
 }
 
 function randomSpans(rand) {
   const words = Array.from({ length: 1 + Math.floor(rand() * 8) }, (_, i) => word(rand, i === 0));
-  const text = words.join(' ');
+  const text = words.join(' ') + pick(rand, LETTERS);
   const spans = [];
   let at = 0;
   while (at < text.length) {
@@ -202,55 +205,182 @@ function randomSpans(rand) {
     spans.push(span(text.slice(at, at + len), roll < 0.15 ? 'mono' : roll < 0.35 ? 'bold' : ''));
     at += len;
   }
-  if (spans.every((s) => s.mono || !s.text.trim())) spans[0] = { ...spans[0], mono: false };
+  const prose = spans.find((s) => s.text.trim());
+  if (spans.every((s) => s.mono || !s.text.trim())) prose.mono = false;
   return { spans, text };
 }
 
-test('property: every character of the PDF text survives into the rendered Markdown, in order (seeded, 400 documents)', () => {
+test('property: the text renders through Notes\' own Markdown renderer word for word, as plain paragraphs (seeded, 400 documents)', () => {
   const rand = rng(422);
   for (let doc = 0; doc < 400; doc++) {
     const pages = [];
-    let expected = '';
+    const texts = [];
     for (let p = 0; p < 1 + Math.floor(rand() * 3); p++) {
       const lines = [];
       let top = 120;
       for (let l = 0; l < 1 + Math.floor(rand() * 6); l++) {
         const { spans, text } = randomSpans(rand);
         lines.push(line(spans, top));
-        expected += text;
+        texts.push(text);
         top += rand() < 0.3 ? 40 : 13;
       }
       pages.push(page(lines));
     }
     const out = pdfPagesToMarkdown(pages).markdown;
-    assert.equal(squash(renderedText(out)), squash(expected), 'document ' + doc + ':\n' + out);
+    const html = md.render(out);
+    assert.equal(renderedText(out), texts.join(' ').replace(/\s+/g, ' ').trim(), 'document ' + doc + ':\n' + out);
+    assert.doesNotMatch(html, /<(h[1-6]|ul|ol|pre|blockquote|table|hr)\b|katex/, 'document ' + doc + ' is only paragraphs:\n' + out + '\n' + html);
   }
 });
 
-test('property: repeated edge lines are always removed and body lines always kept (seeded, 200 documents)', () => {
+test('property: an edge line is removed exactly when it repeats on at least half the pages, and body lines are always kept (seeded, 300 documents)', () => {
   const rand = rng(7);
-  for (let doc = 0; doc < 200; doc++) {
-    const count = 2 + Math.floor(rand() * 5);
-    const header = 'Header ' + word(rand, true);
-    const bodies = [];
+  for (let doc = 0; doc < 300; doc++) {
+    const count = 2 + Math.floor(rand() * 7);
+    const needed = Math.max(2, Math.ceil(count / 2));
+    const header = 'Header ' + letters(rand);
+    const withHeader = new Set(Array.from({ length: count }, (_, i) => i).filter(() => rand() < 0.6));
+    const expected = [];
     const pages = Array.from({ length: count }, (_, i) => {
+      const lines = [];
+      if (withHeader.has(i)) lines.push(line(header, 20 + rand() * 15));
+      const unique = 'Unique edge ' + letters(rand) + ' ' + Math.floor(rand() * 1e9) + '.';
+      const edgeTop = rand() < 0.5 ? 60 + rand() * 15 : 720 + rand() * 30;
       const body = 'Body' + doc + 'x' + i + '.';
-      bodies.push(body);
-      return page([line(header, 30 + rand() * 40), line(body, 200 + rand() * 300), line(String(i + 1), 740 + rand() * 40, { size: 9 })]);
+      if (edgeTop < 400) { lines.push(line(unique, edgeTop)); lines.push(line(body, 200 + rand() * 300)); } else { lines.push(line(body, 200 + rand() * 300)); lines.push(line(unique, edgeTop)); }
+      if (withHeader.has(i) && withHeader.size < needed) expected.push(header);
+      expected.push(...(edgeTop < 400 ? [unique, body] : [body, unique]));
+      lines.push(line(String(i + 1), 760 + rand() * 20, { size: 9 }));
+      return page(lines);
     });
     const out = pdfPagesToMarkdown(pages).markdown;
-    assert.ok(!out.includes('Header'), out);
-    assert.equal(out, bodies.join('\n\n') + '\n');
+    assert.equal(out, expected.join('\n\n') + '\n', 'document ' + doc + ' (' + withHeader.size + ' of ' + count + ' pages have the header)');
   }
 });
 
 test('property: inline code and fenced code render exactly the text they hold (seeded, 500 strings)', () => {
   const rand = rng(99);
+  const CODE = ANY + '    \t';
   for (let i = 0; i < 500; i++) {
-    const text = Array.from({ length: 1 + Math.floor(rand() * 12) }, () => (rand() < 0.3 ? '`' : ANY[Math.floor(rand() * ANY.length)])).join('').replace(/^\s+|\s+$/g, '') || 'x';
-    const inlineHtml = md.renderInline(codeSpan(text));
-    assert.equal(inlineHtml.replace(/^<code>|<\/code>$/g, '').replace(/&(lt|gt|amp|quot|#39);/g, (e) => ENTITIES[e]), text, codeSpan(text));
-    const block = md.render(fence(text, ''));
-    assert.equal(block.replace(/^<pre><code>|\n<\/code><\/pre>\n$/g, '').replace(/&(lt|gt|amp|quot|#39);/g, (e) => ENTITIES[e]), text, fence(text, ''));
+    const inlineText = Array.from({ length: 1 + Math.floor(rand() * 12) }, () => (rand() < 0.3 ? '`' : pick(rand, CODE))).join('').trim() || 'x';
+    const inlineHtml = md.render(codeSpan(inlineText)).trim();
+    assert.equal(decode(inlineHtml.replace(/^<p><code>|<\/code><\/p>$/g, '')), inlineText.replace(/\t/g, '\t'), codeSpan(inlineText));
+    const blockText = Array.from({ length: 1 + Math.floor(rand() * 5) }, () => Array.from({ length: Math.floor(rand() * 10) }, () => (rand() < 0.2 ? '`' : pick(rand, CODE))).join('')).join('\n');
+    const lang = pick(rand, ['', 'js', 'c']);
+    const block = md.render(fence(blockText, lang));
+    const opener = lang ? '<pre><code class="language-' + lang + '">' : '<pre><code>';
+    assert.ok(block.startsWith(opener), block);
+    assert.equal(decode(block.slice(opener.length).replace(/<\/code><\/pre>\n$/, '')), blockText.replace(/\n$/, '') + '\n', fence(blockText, lang));
+  }
+});
+
+test('a paragraph marked only by an indented first line starts a new paragraph, also across a page break', () => {
+  assert.equal(convert(page([
+    line('First paragraph starts here', 100, { x: 90 }),
+    line('and continues at the margin', 113),
+    line('Second paragraph with no gap', 126, { x: 90 }),
+    line('but an indent', 139),
+  ]), page([line('Third paragraph opens the next page', 80, { x: 90 })])),
+  'First paragraph starts here and continues at the margin\n\nSecond paragraph with no gap but an indent\n\nThird paragraph opens the next page\n');
+});
+
+const manyPages = (count, makeLine) => Array.from({ length: count / 60 }, (_, p) => page(Array.from({ length: 60 }, (_, i) => makeLine(p * 60 + i, 100 + i * 10))));
+
+test('a paragraph running over hundreds of pages converts in linear time', () => {
+  const pages = manyPages(48000, (n, top) => line('word word word word word ' + n + ' wrap', top));
+  const started = Date.now();
+  const out = pdfPagesToMarkdown(pages).markdown;
+  const took = Date.now() - started;
+  assert.ok(took < 1500, 'took ' + took + ' ms');
+  assert.ok(out.startsWith('word word word word word 0 wrap word') && out.endsWith(' 47999 wrap\n'));
+});
+
+test('headings that differ only by a number at the top of each page are kept; page numbers that track the page are dropped', () => {
+  const pages = [1, 2, 3].map((n) => page([
+    line('Chapter ' + n, 60, { size: 16 }),
+    line('Page ' + (n + 4) + ' of 9', 770, { size: 9 }),
+    line('Body text of chapter ' + n + ' long enough to set the body size.', 300),
+  ]));
+  assert.equal(pdfPagesToMarkdown(pages).markdown, [1, 2, 3].map((n) => '# Chapter ' + n + '\n\nBody text of chapter ' + n + ' long enough to set the body size.').join('\n\n') + '\n');
+  const questions = [1, 2, 3].map((n) => page([line('Question ' + (n * 2), 60), line('Answer ' + n + '.', 300)]));
+  assert.match(pdfPagesToMarkdown(questions).markdown, /Question 2[\s\S]*Question 4[\s\S]*Question 6/, 'numbers that do not track the page are kept');
+});
+
+test('a heading ending in # keeps the #', () => {
+  const out = convert(page([line('Language C #', 100, { size: 16 }), line('Body text long enough to set the body size.', 140)]));
+  assert.equal(out, '# Language C \\#\n\nBody text long enough to set the body size.\n');
+  assert.match(md.render(out), /<h1>Language C #<\/h1>/);
+});
+
+test('a nested numbered list that does not start at 1 stays a nested list', () => {
+  const out = convert(page([line('• top', 100, { x: 90 }), line('2. second', 113, { x: 108 }), line('3. third', 126, { x: 108 }), line('• next', 139, { x: 90 })]));
+  const html = md.render(out);
+  assert.match(html, /<ol start="2">\s*<li>second<\/li>\s*<li>third<\/li>\s*<\/ol>/, out + '\n' + html);
+  assert.match(html, /<li>\s*(<p>)?next(<\/p>)?\s*<\/li>/);
+  assert.equal((html.match(/<ul>/g) || []).length, 1, 'one bullet list holds both bullets');
+});
+
+test('a dollar pair split by inline code or bold is escaped so it never turns into a formula', () => {
+  assert.equal(convert(page([line([span('Use $x then '), span('code', 'mono'), span(' and y$ ok')], 100)])), 'Use \\$x then `code` and y$ ok\n');
+  assert.equal(convert(page([line([span('cost $x '), span('y', 'bold'), span(' z$ more')], 100)])), 'cost \\$x **y** z$ more\n');
+  assert.equal(convert(page([line([span('a '), span('$x$', 'mono'), span(' b')], 100)])), 'a `$x$` b\n', 'dollars inside code stay as typed');
+});
+
+test('a very long code block converts without overflowing the stack', () => {
+  const pages = manyPages(150000, (n, top) => line([span('x' + n, 'mono')], top, { size: 10 }));
+  const out = pdfPagesToMarkdown(pages).markdown;
+  assert.ok(out.startsWith('```\nx0\nx1\n') && out.endsWith('x149999\n```\n'));
+  assert.equal(fence('a'.repeat(10) + '`'.repeat(5), '').split('\n')[0], '``````');
+});
+
+test('a blank or scanned page between two pages stops a sentence or code block from carrying over it', () => {
+  assert.equal(convert(page([line('This sentence runs on', 700)]), page([]), page([line('after a missing page.', 80)])),
+    'This sentence runs on\n\nafter a missing page.\n');
+  const code = (text, top) => line([span(text, 'mono')], top, { size: 10 });
+  assert.equal(convert(page([code('first()', 700)]), page([]), page([code('second()', 80)])), '```\nfirst()\n```\n\n```\nsecond()\n```\n');
+});
+
+test('a code block that runs over a page break keeps going without a blank line at the break', () => {
+  const code = (text, top) => line([span(text, 'mono')], top, { size: 10 });
+  assert.equal(convert(page([code('int a;', 690), code('int b;', 702)]), page([code('int c;', 80)])), '```\nint a;\nint b;\nint c;\n```\n');
+});
+
+test('code indented with spaces inside the text keeps its indentation, and a zero character width does not break the layout', () => {
+  assert.equal(convert(page([line([span('if (x) {', 'mono')], 100, { size: 10 }), line([span('    return 1;', 'mono')], 112, { size: 10 }), line([span('}', 'mono')], 124, { size: 10 })])),
+    '```\nif (x) {\n    return 1;\n}\n```\n');
+  assert.equal(convert(page([line([span('a', 'mono')], 100, { size: 0, charWidth: 0 }), line([span('b', 'mono')], 100, { x: 90, size: 0, charWidth: 0 })])), '```\na\nb\n```\n');
+});
+
+test('bold right next to inline code stays bold', () => {
+  const out = convert(page([line([span('foo', 'mono'), span(':bar', 'bold'), span(' and '), span('baz:', 'bold'), span('qux', 'mono')], 100)]));
+  assert.equal(out, '`foo`**:bar** and **baz:**`qux`\n');
+  assert.match(md.render(out), /<code>foo<\/code><strong>:bar<\/strong> and <strong>baz:<\/strong><code>qux<\/code>/);
+});
+
+test('a line of code that wraps inside a sentence stays in the sentence, while code after a colon or a gap is a block', () => {
+  assert.equal(convert(page([
+    line('Run the command', 100),
+    line([span('make all', 'mono')], 113, { size: 10 }),
+    line('to build everything.', 126),
+  ])), 'Run the command `make all` to build everything.\n');
+  assert.equal(convert(page([
+    line('Run this:', 100),
+    line([span('make all', 'mono')], 113, { size: 10 }),
+    line('Then go on.', 126),
+  ])), 'Run this:\n\n```\nmake all\n```\n\nThen go on.\n');
+  assert.equal(convert(page([
+    line('Run the command', 100),
+    line([span('make all', 'mono')], 140, { size: 10 }),
+    line('to build everything.', 180),
+  ])), 'Run the command\n\n```\nmake all\n```\n\nto build everything.\n');
+});
+
+test('a word hyphenated over a line break joins up even when the next line starts with a space', () => {
+  assert.equal(convert(page([line('the multi-', 100), line([span(' '), span('  level table')], 113)])), 'the multi-level table\n');
+});
+
+test('escapeLineStart escapes what would start a Markdown block, and keeps leading spaces visible', () => {
+  for (const [input, expected] of [['# h', '\\# h'], ['> q', '\\> q'], ['- d', '\\- d'], ['+ p', '\\+ p'], ['= e', '\\= e'], ['1234. n', '1234\\. n'], ['7) n', '7\\) n'], ['  two', '&nbsp;&nbsp;two'], ['\tt', '&nbsp;&nbsp;&nbsp;&nbsp;t'], ['plain', 'plain']]) {
+    assert.equal(escapeLineStart(input), expected, input);
   }
 });

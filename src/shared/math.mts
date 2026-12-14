@@ -189,13 +189,29 @@ export function mathOpeners(markdown: string, atomEnd?: (at: number) => number) 
   return at;
 }
 
-export function escapeMathOpeners(markdown: string) {
-  const openers = mathOpeners(markdown);
-  if (!openers.length) return markdown;
-  let out = '';
-  let from = 0;
-  for (const i of openers) { out += markdown.slice(from, i) + '\\'; from = i; }
-  return out + markdown.slice(from);
+export function escapeMathOpeners(markdown: string, atomEnd?: (at: number) => number) {
+  const escaped: number[] = [];
+  const shifted = (original: number) => original + escaped.filter((at) => at < original).length;
+  const unshifted = (at: number) => {
+    const before = escaped.filter((original, k) => original + k < at).length;
+    return escaped.some((original, k) => original + k === at) ? -1 : at - before;
+  };
+  const shiftedAtomEnd = atomEnd && ((at: number) => {
+    const original = unshifted(at);
+    const end = original < 0 ? -1 : atomEnd(original);
+    return end < 0 ? -1 : shifted(end);
+  });
+  let text = markdown;
+  for (;;) {
+    const openers = mathOpeners(text, shiftedAtomEnd);
+    if (!openers.length) return text;
+    escaped.push(...openers.map(unshifted));
+    escaped.sort((a, b) => a - b);
+    text = '';
+    let from = 0;
+    for (const original of escaped) { text += markdown.slice(from, original) + '\\'; from = original; }
+    text += markdown.slice(from);
+  }
 }
 
 function escapeDollars(latex: string, pair: boolean) {

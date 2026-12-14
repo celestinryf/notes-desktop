@@ -9,6 +9,7 @@ import { find } from './find-state.ts';
 import { pullFocusFromPeer } from './side-focus.ts';
 import { escapeHtml, highlight, ipcErrorText, trashedMessage, trashLabel } from './text.ts';
 import { toast } from './toast.ts';
+import { noticeIfSlow, oneAtATime } from './slow-notice.ts';
 import { bookMark, treeGroup, treeFocusKey, restoreTreeFocus, bindTreeKeys, setRowToggle } from './tree.ts';
 import { placePopover } from './popover.ts';
 import { openMoreMenu, closeMoreMenu, bindMenuKeys } from './more-menu.ts';
@@ -2675,18 +2676,22 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     toast('Duplicated');
   }
 
-  async function exportCurrent() {
+  const exportOnce = oneAtATime(async () => {
     if (!state.current) return;
     await flushSave();
     try {
       const id = state.currentId;
       if (!id) return;
-      const res = await api.app.exportNote(id);
+      const res = await noticeIfSlow(api.app.exportNote(id), () => { if (H.holdsNoText(state.current)) toast('Converting…'); });
       if (res.ok) toast('Exported to ' + res.filePath + (res.warning ? '. ' + res.warning : ''));
       else if (res.error) toast('Export failed: ' + res.error);
     } catch (err) {
       toast('Export failed: ' + (err.message || err));
     }
+  });
+
+  function exportCurrent() {
+    return exportOnce();
   }
 
   const { showCode } = createCodeEditor({ runFind, autoGrow, scrollTextareaToSelection, texHelp: (note) => compiling.editorHelp(note) });

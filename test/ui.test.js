@@ -1647,30 +1647,53 @@ test('share a PDF note: Markdown items convert the PDF, and items that would exp
   await app.evaluate(({ dialog }, out) => {
     dialog.showSaveDialog = async (_w, opts) => ({ canceled: false, filePath: /Markdown/.test(opts.title) ? out : '' });
   }, mdPath);
-  await page.evaluate((p) => window.notesApi.files.link([p]), pdfPath);
-  await waitFor('pdf linked', () => readNotes().notes.some((n) => n.filePath === pdfPath));
-  await page.click('.nav-item[data-view="all"]');
-  await waitFor('pdf listed', () => revealRow({ text: 'Project Guide.pdf' }), 8000);
-  await clickRow('Project Guide.pdf');
-  await waitForDom(() => document.getElementById('titleInput').value === 'Project Guide.pdf');
+  const pngPath = path.join(dir, 'picture.png');
+  try {
+    await page.evaluate((p) => window.notesApi.files.link([p]), pdfPath);
+    await waitFor('pdf linked', () => readNotes().notes.some((n) => n.filePath === pdfPath));
+    await page.click('.nav-item[data-view="all"]');
+    await waitFor('pdf listed', () => revealRow({ text: 'Project Guide.pdf' }), 8000);
+    await clickRow('Project Guide.pdf');
+    await waitForDom(() => document.getElementById('titleInput').value === 'Project Guide.pdf');
 
-  await page.keyboard.press('ControlOrMeta+Shift+s');
-  await page.waitForSelector('#shareMenu:not(.hidden)');
-  const shown = await page.$$eval('#shareMenu button[data-action]', (bs) => bs.filter((b) => !b.classList.contains('hidden')).map((b) => b.dataset.action));
-  for (const hidden of ['copy-html', 'copy-text', 'email', 'pdf', 'html']) assert.ok(!shown.includes(hidden), hidden + ' is hidden for a PDF: ' + shown);
-  assert.ok(shown.includes('copy-md') && shown.includes('md'), 'both Markdown items stay: ' + shown);
+    await page.keyboard.press('ControlOrMeta+Shift+s');
+    await page.waitForSelector('#shareMenu:not(.hidden)');
+    const shown = await page.$$eval('#shareMenu button[data-action]', (bs) => bs.filter((b) => !b.classList.contains('hidden')).map((b) => b.dataset.action));
+    for (const hidden of ['copy-html', 'copy-text', 'email', 'pdf', 'html']) assert.ok(!shown.includes(hidden), hidden + ' is hidden for a PDF: ' + shown);
+    assert.ok(shown.includes('copy-md') && shown.includes('md'), 'both Markdown items stay: ' + shown);
 
-  await page.click('#shareMenu [data-action="md"]');
-  await waitFor('markdown written', () => fs.existsSync(mdPath), 20000);
-  assert.equal(fs.readFileSync(mdPath, 'utf8'), GUIDE_MD);
-  await waitForDom(() => /Exported to/.test(document.getElementById('toast').textContent));
+    await page.click('#shareMenu [data-action="md"]');
+    await waitFor('markdown written', () => fs.existsSync(mdPath), 20000);
+    assert.equal(fs.readFileSync(mdPath, 'utf8'), GUIDE_MD);
+    await waitForDom(() => /Exported to/.test(document.getElementById('toast').textContent));
 
-  await app.evaluate(({ clipboard }) => clipboard.writeText(''));
-  await page.keyboard.press('ControlOrMeta+Shift+s');
-  await page.waitForSelector('#shareMenu:not(.hidden)');
-  await page.click('#shareMenu [data-action="copy-md"]');
-  await waitFor('converted markdown on clipboard', () => app.evaluate(({ clipboard }) => clipboard.readText()).then((t) => t === GUIDE_MD), 20000);
-  await removeFromNotes([pdfPath]);
+    await app.evaluate(({ dialog }, out) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: out }); }, path.join(dir, 'no such folder', 'x.md'));
+    await page.keyboard.press('ControlOrMeta+Shift+s');
+    await page.waitForSelector('#shareMenu:not(.hidden)');
+    await page.click('#shareMenu [data-action="md"]');
+    await waitForDom(() => /Export failed: /.test(document.getElementById('toast').textContent));
+
+    await app.evaluate(({ clipboard }) => clipboard.writeText(''));
+    await page.keyboard.press('ControlOrMeta+Shift+s');
+    await page.waitForSelector('#shareMenu:not(.hidden)');
+    await page.click('#shareMenu [data-action="copy-md"]');
+    await waitFor('converted markdown on clipboard', () => app.evaluate(({ clipboard }) => clipboard.readText()).then((t) => t === GUIDE_MD), 20000);
+
+    fs.writeFileSync(pngPath, Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a1c70000000049454e44ae426082', 'hex'));
+    await page.evaluate((p) => window.notesApi.files.link([p]), pngPath);
+    await waitFor('image linked', () => readNotes().notes.some((n) => n.filePath === pngPath));
+    await waitFor('image listed', () => revealRow({ text: 'picture.png' }), 8000);
+    await clickRow('picture.png');
+    await waitForDom(() => document.getElementById('titleInput').value === 'picture.png');
+    await page.keyboard.press('ControlOrMeta+Shift+s');
+    await page.waitForSelector('#shareMenu:not(.hidden)');
+    const imageShown = await page.$$eval('#shareMenu button[data-action]', (bs) => bs.filter((b) => !b.classList.contains('hidden')).map((b) => b.dataset.action));
+    for (const hidden of ['copy-md', 'md', 'copy-html', 'copy-text', 'email', 'pdf', 'html']) assert.ok(!imageShown.includes(hidden), hidden + ' is hidden for an image: ' + imageShown);
+    await page.keyboard.press('Escape');
+    await waitForDom(() => document.getElementById('shareMenu').classList.contains('hidden'));
+  } finally {
+    await removeFromNotes([pdfPath, pngPath]);
+  }
 });
 
 test('locking: a password locks the note, the file holds no plaintext, wrong password is refused, hiding the app relocks', { timeout: 60000 }, async () => {

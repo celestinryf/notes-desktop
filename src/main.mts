@@ -1557,24 +1557,26 @@ function main() {
     return out && note ? convert.exportMarkdown(note, out) : null;
   }
 
-  handle('app:noteMarkdown', async (_e, id) => {
+  async function noteMarkdownResult(id: unknown): Promise<NoteMarkdownResult> {
+    if (typeof id !== 'string') return { ok: false, error: 'That note is gone.' };
     try {
       const out = await noteMarkdown(id);
       return out ? { ok: true, ...out } : { ok: false, error: 'That note is gone.' };
     } catch (err) { return { ok: false, error: err.message }; }
-  });
+  }
+
+  handle('app:noteMarkdown', (_e, id) => noteMarkdownResult(id));
 
   handle('app:exportNote', async (_e, id) => {
-    let out;
-    try { out = await noteMarkdown(id); } catch (err) { return { ok: false, error: err.message }; }
-    if (!out) return { ok: false };
+    const out = await noteMarkdownResult(id);
+    if (!out.ok) return out;
     const { canceled, filePath } = await saveDialog({
       title: 'Export note as Markdown',
       defaultPath: path.join(app.getPath('documents'), out.filename),
       filters: [{ name: 'Markdown', extensions: ['md'] }, { name: 'Text', extensions: ['txt'] }],
     });
     if (canceled || !filePath) return { ok: false, canceled: true };
-    fs.writeFileSync(filePath, out.content, 'utf8');
+    try { fs.writeFileSync(filePath, out.content, 'utf8'); } catch (err) { return { ok: false, error: err.message }; }
     return { ok: true, filePath, warning: out.warning };
   });
 

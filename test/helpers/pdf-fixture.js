@@ -14,6 +14,7 @@ async function makePdf(file, pages) {
     for (const l of lines) {
       let x = l.x ?? 72;
       for (const [text, font = 'body'] of l.runs) {
+        if (!fonts[font]) throw new Error('Unknown fixture font: ' + font);
         const size = l.size ?? (font === 'mono' ? 10 : 11);
         p.drawText(text, { x, y: 792 - l.top, size, font: fonts[font] });
         x += fonts[font].widthOfTextAtSize(text, size);

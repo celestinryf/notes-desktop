@@ -48,6 +48,15 @@ test('Save as Markdown on a PDF note linked in the store exports the converted P
   assert.deepEqual(await convert.exportMarkdown(store.get(note.id), plain), { filename: 'Course Guide.md', content: GUIDE_MD, warning: '' });
 });
 
+test('Save as Markdown on a PDF note whose file was deleted says the file is gone', async () => {
+  const dir = tmpDir('notes-pdf-md-');
+  const file = await makePdf(path.join(dir, 'gone.pdf'), GUIDE);
+  const store = new Store(path.join(dir, 'data')).load();
+  const note = await store.linkFile(file);
+  fs.rmSync(file);
+  await assert.rejects(convert.exportMarkdown(store.get(note.id), store.exportNote(note.id)), { message: 'The file no longer exists at ' + file + '.' });
+});
+
 test('Save as Markdown on notes that hold their own text keeps the note export', async () => {
   const dir = tmpDir('notes-pdf-md-');
   const store = new Store(path.join(dir, 'data')).load();
@@ -68,4 +77,43 @@ test('Save as Markdown on a file Notes cannot read as text or convert says so', 
   fs.writeFileSync(png, Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a1c70000000049454e44ae426082', 'hex'));
   const note = await store.linkFile(png);
   await assert.rejects(convert.exportMarkdown(store.get(note.id), store.exportNote(note.id)), /cannot turn this kind of file into Markdown/);
+});
+
+test('a rotated page is read in the order it is shown, so paragraphs and headings stay apart', async () => {
+  const { PDFDocument, StandardFonts, degrees } = require('pdf-lib');
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const p = doc.addPage([612, 792]);
+  p.setRotation(degrees(90));
+  const lines = [['Landscape Title', 18, 6], ['First body line of the paragraph', 11, 6], ['second body line of it.', 11, 40], ['A new paragraph after a gap.', 11, 6]];
+  let across = 80;
+  for (const [text, size, after] of lines) {
+    p.drawText(text, { x: across, y: 60, size, font, rotate: degrees(90) });
+    across += size + after;
+  }
+  const file = path.join(tmpDir('notes-pdf-md-'), 'rotated.pdf');
+  fs.writeFileSync(file, await doc.save());
+  assert.equal((await convert.toMarkdown(pdfNote(file))).markdown, '# Landscape Title\n\nFirst body line of the paragraph second body line of it.\n\nA new paragraph after a gap.\n');
+});
+
+test('two blank pages give a plural warning, and Save as Markdown on a scanned PDF passes the refusal on', async () => {
+  const dir = tmpDir('notes-pdf-md-');
+  const partly = await makePdf(path.join(dir, 'partly.pdf'), [[{ top: 100, runs: [['Text.']] }], [], []]);
+  assert.equal((await convert.toMarkdown(pdfNote(partly))).warning, '2 pages have no text (probably scanned) and are missing.');
+  const store = new Store(path.join(dir, 'data')).load();
+  const note = await store.linkFile(await makePdf(path.join(dir, 'scan.pdf'), [[]]));
+  await assert.rejects(convert.exportMarkdown(store.get(note.id), store.exportNote(note.id)), /no text to convert/);
+});
+
+test('Convert to plain text goes through the same PDF reading', async () => {
+  const file = await makePdf(path.join(tmpDir('notes-pdf-md-'), 'guide.pdf'), GUIDE);
+  const r = await convert.convertFile(pdfNote(file), 'txt', { html: async () => Buffer.alloc(0), docx: async () => ({ pdf: Buffer.alloc(0), warning: '' }) });
+  const text = fs.readFileSync(r.filePath, 'utf8');
+  assert.match(text, /Project Guide/);
+  assert.match(text, /Allowed: asking for an explanation of a concept\./);
+  assert.doesNotMatch(text, /Course 101 Systems/);
+});
+
+test('makePdf refuses a font it does not know', async () => {
+  await assert.rejects(makePdf(path.join(tmpDir('notes-pdf-md-'), 'bad.pdf'), [[{ top: 100, runs: [['x', 'serif']] }]]), /Unknown fixture font: serif/);
 });

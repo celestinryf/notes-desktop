@@ -13,15 +13,15 @@ function escapeMarkdownLine(line: string) {
   return escapeLineStart(escapeInline(line));
 }
 
+const longestBacktickRun = (text: string) => (text.match(/`+/g) || []).reduce((longest, run) => Math.max(longest, run.length), 0);
+
 function fence(text: string, lang: string) {
-  const longest = Math.max(2, ...(String(text).match(/`+/g) || []).map((m) => m.length));
-  const f = '`'.repeat(longest + 1);
+  const f = '`'.repeat(Math.max(2, longestBacktickRun(String(text))) + 1);
   return f + (lang || '') + '\n' + String(text).replace(/\n$/, '') + '\n' + f + '\n';
 }
 
 function codeSpan(text: string) {
-  const longest = Math.max(0, ...(text.match(/`+/g) || []).map((m) => m.length));
-  const ticks = '`'.repeat(longest + 1);
+  const ticks = '`'.repeat(longestBacktickRun(text) + 1);
   const pad = /^`|`$/.test(text) ? ' ' : '';
   return ticks + pad + text + pad + ticks;
 }

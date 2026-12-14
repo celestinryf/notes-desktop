@@ -158,6 +158,31 @@ test('escapeMathOpeners escapes each dollar that would open math, and only those
   for (const s of ['$a$', '$a$ $b$', '$a$b$', '$$x$$', 'x $$\ny\n$$']) assert.equal(M.hasMath(M.escapeMathOpeners(s)), false, s);
 });
 
+test('escapeMathOpeners keeps going when escaping one dollar lets an earlier one open math', () => {
+  assert.equal(M.escapeMathOpeners('zk$x +$5a**$ end'), 'zk\\$x +\\$5a**$ end');
+  assert.equal(M.hasMath(M.escapeMathOpeners('zk$x +$5a**$ end')), false);
+  const ends = new Map([[3, 6]]);
+  assert.equal(M.escapeMathOpeners('a $`$`b +$5c$ d', (at) => ends.get(at) ?? -1), 'a \\$`$`b +\\$5c$ d', 'what the caller marks as code is left alone');
+});
+
+test('property: after escapeMathOpeners nothing opens math and the text reads the same (seeded, 3000 strings)', () => {
+  let seed = 2026;
+  const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const chars = '$$$ab5 *.\\\n';
+  for (let i = 0; i < 3000; i++) {
+    const s = Array.from({ length: 1 + Math.floor(rand() * 16) }, () => chars[Math.floor(rand() * chars.length)]).join('');
+    const out = M.escapeMathOpeners(s);
+    assert.deepEqual(M.mathOpeners(out), [], JSON.stringify(s) + ' -> ' + JSON.stringify(out));
+    assert.equal(M.hasMath(out), false, JSON.stringify(s) + ' -> ' + JSON.stringify(out));
+    let j = 0;
+    for (let k = 0; k < out.length; k++) {
+      if (out[k] === s[j]) j++;
+      else assert.ok(out[k] === '\\' && out[k + 1] === '$', 'only backslashes before dollars are added: ' + JSON.stringify(s) + ' -> ' + JSON.stringify(out));
+    }
+    assert.equal(j, s.length, JSON.stringify(s) + ' -> ' + JSON.stringify(out));
+  }
+});
+
 test('inline TeX is made safe to save between single dollars', () => {
   assert.equal(M.inlineLatexForSaving('  a + b  '), 'a + b');
   assert.equal(M.inlineLatexForSaving('a\n  + b'), 'a + b');

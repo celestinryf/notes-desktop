@@ -5,8 +5,8 @@ import type { PdfLine, PdfPage } from './pdf-markdown.mts';
 const port = parentPort;
 if (!port) throw new Error('this script runs in a worker thread only');
 
-const MONO_NAME = /courier|mono|consol|menlo|inconsolata|lucida ?console|source ?code|fira ?code|cascadia/i;
-const BOLD_NAME = /bold|black|heavy|semibold|demibold/i;
+const MONO_NAME = /courier|mono|consol|menlo|inconsolata|lucida ?console|source ?code|fira ?code|cascadia|cmtt|typewriter/i;
+const BOLD_NAME = /bold|black|heavy|semibold|demibold|cmbx|cmb\d/i;
 
 type FontFlags = { mono: boolean, bold: boolean };
 
@@ -27,28 +27,28 @@ function fontFlags(page: PDFPageProxy, styles: TextContent['styles']) {
   };
 }
 
-type Building = { spans: PdfLine['spans'], x: number, y: number, proseSize: number, monoSize: number, monoChars: number, monoWidth: number };
+type Building = { spans: PdfLine['spans'], x: number, top: number, proseSize: number, monoSize: number, monoChars: number, monoWidth: number };
+type ToView = (transform: number[]) => { x: number, top: number };
 
-function pageLines(items: TextContent['items'], flagsOf: (fontName: string) => FontFlags, pageTop: number) {
+function pageLines(items: TextContent['items'], flagsOf: (fontName: string) => FontFlags, toView: ToView) {
   const lines: PdfLine[] = [];
   let cur: Building | null = null;
   const finish = () => {
     if (cur && (cur.proseSize || cur.monoSize)) {
-      lines.push({ spans: cur.spans, x: cur.x, top: pageTop - cur.y, size: cur.proseSize || cur.monoSize, charWidth: cur.monoChars ? cur.monoWidth / cur.monoChars : 0 });
+      lines.push({ spans: cur.spans, x: cur.x, top: cur.top, size: cur.proseSize || cur.monoSize, charWidth: cur.monoChars ? cur.monoWidth / cur.monoChars : 0 });
     }
     cur = null;
   };
   for (const raw of items) {
     if (!('str' in raw) || typeof raw.str !== 'string') continue;
     const it: TextItem = raw;
-    const height = it.height || Math.abs(it.transform[3]) || 1;
-    const y = it.transform[5];
+    const height = it.height || Math.hypot(it.transform[2], it.transform[3]) || 1;
+    const at = toView(it.transform);
     const hasText = !!it.str.trim();
-    if (cur && hasText && (cur.proseSize || cur.monoSize) && Math.abs(y - cur.y) > 0.5 * Math.max(height, cur.proseSize || cur.monoSize)) finish();
-    if (it.str) {
+    if (cur && hasText && (cur.proseSize || cur.monoSize) && Math.abs(at.top - cur.top) > 0.5 * Math.max(height, cur.proseSize || cur.monoSize)) finish();
+    if (hasText || (cur && (cur.proseSize || cur.monoSize) && it.str)) {
       const flags = flagsOf(it.fontName);
-      if (!cur) cur = { spans: [], x: it.transform[4], y, proseSize: 0, monoSize: 0, monoChars: 0, monoWidth: 0 };
-      if (hasText && !cur.proseSize && !cur.monoSize) { cur.x = it.transform[4]; cur.y = y; }
+      if (!cur) cur = { spans: [], x: at.x, top: at.top, proseSize: 0, monoSize: 0, monoChars: 0, monoWidth: 0 };
       cur.spans.push({ text: it.str, mono: flags.mono, bold: flags.bold });
       if (hasText && flags.mono) { cur.monoSize = Math.max(cur.monoSize, height); cur.monoChars += it.str.length; cur.monoWidth += it.width; }
       else if (hasText) cur.proseSize = Math.max(cur.proseSize, height);
@@ -68,10 +68,14 @@ function pageLines(items: TextContent['items'], flagsOf: (fontName: string) => F
     const pages: PdfPage[] = [];
     for (let i = 1; i <= doc.numPages; i++) {
       const page = await doc.getPage(i);
-      await page.getOperatorList();
       const content = await page.getTextContent();
-      const [, bottom, , top] = page.view;
-      pages.push({ height: top - bottom, lines: pageLines(content.items, fontFlags(page, content.styles), top) });
+      if (Object.keys(content.styles).some((fontName) => !page.commonObjs.has(fontName))) await page.getOperatorList().catch(() => null);
+      const viewport = page.getViewport({ scale: 1 });
+      const toView: ToView = (transform) => {
+        const [, , , , x, top] = pdfjs.Util.transform(viewport.transform, transform);
+        return { x, top };
+      };
+      pages.push({ height: viewport.height, lines: pageLines(content.items, fontFlags(page, content.styles), toView) });
       page.cleanup();
     }
     port.postMessage({ ok: true, pages });

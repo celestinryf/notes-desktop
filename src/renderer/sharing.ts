@@ -7,6 +7,7 @@ import { escapeHtml } from './text.ts';
 import { toast } from './toast.ts';
 import { placePopover } from './popover.ts';
 import { isShown } from './band.ts';
+import { noticeIfSlow, oneAtATime } from './slow-notice.ts';
 
 interface SharingDeps {
   api: NotesApi;
@@ -21,6 +22,11 @@ interface SharingDeps {
 }
 
 const BODY_EXPORTS = ['copy-html', 'copy-text', 'email', 'pdf', 'html'];
+const MARKDOWN_EXPORTS = ['copy-md', 'md'];
+
+function hideItems(actions: string[], hidden: boolean) {
+  for (const action of actions) el.shareMenu.querySelector('[data-action="' + action + '"]')?.classList.toggle('hidden', hidden);
+}
 
 export function createSharing({ api, flushSave, closeFind, GUEST, exportOfCurrent, exportCurrent, startLiveHost, openLiveDialog, stopLive }: SharingDeps) {
   function syncShareMenu() {
@@ -29,8 +35,8 @@ export function createSharing({ api, flushSave, closeFind, GUEST, exportOfCurren
     el.shareReveal.classList.toggle('hidden', !n.filePath);
     el.shareLiveHost.classList.toggle('hidden', !!n.live || !!n.locked || (!!n.filePath && !n.home));
     el.shareLiveStop.classList.toggle('hidden', !n.live);
-    const textless = H.holdsNoText(n);
-    for (const action of BODY_EXPORTS) el.shareMenu.querySelector('[data-action="' + action + '"]')?.classList.toggle('hidden', textless);
+    hideItems(BODY_EXPORTS, H.holdsNoText(n));
+    hideItems(MARKDOWN_EXPORTS, !H.sharesAsMarkdown(n));
   }
 
   function openShareMenu() {
@@ -38,6 +44,16 @@ export function createSharing({ api, flushSave, closeFind, GUEST, exportOfCurren
     syncShareMenu();
     placePopover(el.shareMenu, isShown(el.shareBtn) ? el.shareBtn : el.moreBtn);
   }
+
+  const copyConvertedMarkdown = oneAtATime(async () => {
+    const note = state.current;
+    if (!note) return;
+    const r = await noticeIfSlow(api.app.noteMarkdown(note.id), () => toast('Converting…'));
+    if (state.currentId !== note.id || lockedNow()) { toast('The note changed while converting; nothing was copied.'); return; }
+    if (!r.ok) { toast('Could not copy: ' + r.error); return; }
+    await api.app.copy({ text: r.content });
+    toast('Copied as Markdown' + (r.warning ? '. ' + r.warning : ''));
+  });
 
   function closeShareMenu() {
     el.shareMenu.classList.add('hidden');
@@ -52,14 +68,10 @@ export function createSharing({ api, flushSave, closeFind, GUEST, exportOfCurren
     if (!state.current || state.current.id !== note.id) return;
     note = state.current;
     const titleLine = note.title ? note.title + '\n\n' : '';
-    if (BODY_EXPORTS.includes(action) && H.holdsNoText(note)) { toast('Notes holds no text for this file. Use Copy as Markdown or Save as Markdown.'); return; }
+    const textless = H.holdsNoText(note);
+    if ((BODY_EXPORTS.includes(action) && textless) || (MARKDOWN_EXPORTS.includes(action) && !H.sharesAsMarkdown(note))) { toast('Notes holds no text for this file, so it cannot be shared that way.'); return; }
     try {
-      if (action === 'copy-md' && note.filePath) {
-        const r = await api.app.noteMarkdown(note.id);
-        if (!r.ok) { toast('Could not copy: ' + r.error); return; }
-        await api.app.copy({ text: r.content });
-        toast('Copied as Markdown.' + (r.warning ? ' ' + r.warning : ''));
-      }
+      if (action === 'copy-md' && textless) await copyConvertedMarkdown();
       else if (action === 'copy-md') { await api.app.copy({ text: H.noteToMarkdown(note) }); toast('Copied as Markdown'); }
       else if (action === 'copy-text') { await api.app.copy({ text: titleLine + H.plainTextFromMarkdown(el.bodyInput.value) }); toast('Copied as plain text'); }
       else if (action === 'copy-html') { await api.app.copy({ text: H.noteToMarkdown(note), html: (note.title ? '<h1>' + escapeHtml(note.title) + '</h1>' : '') + currentHtml({ formulasAsTex: true }) }); toast('Copied as rich text'); }

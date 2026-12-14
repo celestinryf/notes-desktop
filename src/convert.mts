@@ -130,14 +130,19 @@ async function pdfToMarkdown(filePath: string) {
   const res = await runWorker<{ pages: PdfPage[] }>('pdf-text-worker.mts', { bytes: fs.readFileSync(filePath) }, PDF_TIMEOUT_MS, 'Reading the PDF took too long.');
   if (!res.ok) throw new Error(res.error);
   const { markdown, emptyPages } = pdfPagesToMarkdown(res.pages);
-  if (!markdown.trim()) throw new Error('This PDF has no text to convert; it is probably scanned pages. Converting it needs OCR, which Notes does not do.');
+  if (!markdown.trim()) throw new Error('This PDF has no text to convert. It is probably scanned pages, and Notes cannot read text from pictures.');
   const warning = emptyPages ? emptyPages + (emptyPages === 1 ? ' page has' : ' pages have') + ' no text (probably scanned) and ' + (emptyPages === 1 ? 'is' : 'are') + ' missing.' : '';
   return { markdown, warning };
+}
+
+function requireFile(file: string) {
+  if (!fs.existsSync(file)) throw new Error('The file no longer exists at ' + file + '.');
 }
 
 async function exportMarkdown(note: Note, plain: { filename: string, content: string }) {
   if (!isFileNote(note) || !holdsNoText(note)) return { ...plain, warning: '' };
   if (!options(note).some((o) => o.to === 'md')) throw new Error('Notes cannot turn this kind of file into Markdown.');
+  requireFile(note.filePath);
   const { markdown, warning } = await toMarkdown(note);
   return { filename: safeFilename(stemOf(fileNameOf(note.filePath))) + '.md', content: markdown, warning };
 }
@@ -520,7 +525,7 @@ async function convertFile(note: Note | null, to: string, print: Printers) {
   if (!FORMATS[to] || to === src) throw new Error('Notes cannot convert this file to that format.');
   if (note.lock) throw new Error('Unlock the note first.');
   const file = note.filePath;
-  if (!fs.existsSync(file)) throw new Error('The file no longer exists at ' + file + '.');
+  requireFile(file);
   const dir = path.dirname(file);
   const base = path.basename(file, path.extname(file)) || path.basename(file);
   const title = base;
@@ -557,4 +562,4 @@ async function convertFile(note: Note | null, to: string, print: Printers) {
   return { filePath: writeNew(dir, base, to, data), warning };
 }
 
-export { FORMATS, sourceOf, options, convertFile, toMarkdown, exportMarkdown, textToMarkdown, markdownBlocks, blocksToText, htmlDocument, escHtml, imageInfo, isInside, inlinePicturesOnly, writeNew };
+export { FORMATS, sourceOf, options, convertFile, toMarkdown, exportMarkdown, renderMarkdown, textToMarkdown, markdownBlocks, blocksToText, htmlDocument, escHtml, imageInfo, isInside, inlinePicturesOnly, writeNew };

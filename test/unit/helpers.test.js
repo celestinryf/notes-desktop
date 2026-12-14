@@ -283,6 +283,24 @@ test('file kind helpers: Markdown files render, other text files are plain, ever
   assert.equal(H.isNonMarkdownFile({ filePath: 'C:/v/x.MARKDOWN', fileKind: 'text' }), false);
 });
 
+test('holdsNoText and sharesAsMarkdown: which notes export their body, which convert, and which cannot share as Markdown', () => {
+  const kinds = { text: [false, true], docx: [false, true], sheet: [false, true], pdf: [true, true], binary: [true, true], image: [true, false] };
+  for (const [fileKind, [textless, markdown]] of Object.entries(kinds)) {
+    const note = { filePath: 'C:/v/file.' + fileKind, fileKind, body: 'some text' };
+    assert.equal(H.holdsNoText(note), textless, fileKind);
+    assert.equal(H.sharesAsMarkdown(note), markdown, fileKind);
+  }
+  for (const fileKind of ['docx', 'sheet']) {
+    for (const body of ['', '  \n', undefined]) assert.equal(H.holdsNoText({ filePath: 'C:/v/old.doc', fileKind, body }), true, fileKind + ' whose text Notes could not read');
+  }
+  assert.equal(H.holdsNoText({ filePath: 'C:/v/empty.md', fileKind: 'text', body: '' }), false, 'an empty text file still holds its own (empty) text');
+  for (const note of [{ title: 'in app', body: 'x' }, { filePath: '', fileKind: 'pdf' }, null, undefined]) {
+    assert.equal(H.holdsNoText(note), false);
+    assert.equal(H.sharesAsMarkdown(note), true);
+  }
+  assert.deepEqual([...H.TEXTED_KINDS].sort(), ['docx', 'sheet', 'text']);
+});
+
 test('listRow carries a snippet of the body for the cards, at most 120 characters, and none for a note without text', () => {
   const base = { id: 'n', title: 'Plan', folderId: null, pinned: false, lock: null, sticky: null, fileKind: null, filePath: null, remindAt: null, live: null, createdAt: 1, updatedAt: 2, vaultId: null, tags: ['work'], trashedAt: null };
   const forCards = (body) => H.listRow({ ...base, body }, undefined, undefined, true);
