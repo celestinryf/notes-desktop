@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runWorker } from './run-worker.mts';
 import { extOf, readText, readDocumentBuffer, readDocxText } from './files.mts';
-import { OOXML_EXT, ZIP_DOC_EXT, fileNameOf, holdsNoText, safeFilename, stemOf } from './shared/helpers.mts';
+import { OOXML_EXT, TEXTED_KINDS, ZIP_DOC_EXT, fileNameOf, holdsNoText, safeFilename, stemOf } from './shared/helpers.mts';
 import { SPACED_DEST, addSpacedImages, spacedImageDest } from './shared/spaced-images.mts';
 import * as markitdown from './markitdown.mts';
 import { escapeMarkdownLine, fence } from './markdown-escape.mts';
@@ -141,7 +141,10 @@ function requireFile(file: string) {
 
 async function exportMarkdown(note: Note, plain: { filename: string, content: string }) {
   if (!isFileNote(note) || !holdsNoText(note)) return { ...plain, warning: '' };
-  if (!options(note).some((o) => o.to === 'md')) throw new Error('Notes cannot turn this kind of file into Markdown.');
+  if (!options(note).some((o) => o.to === 'md')) {
+    if (note.fileKind && TEXTED_KINDS.has(note.fileKind)) return { ...plain, warning: '' };
+    throw new Error('Notes cannot turn this kind of file into Markdown.');
+  }
   requireFile(note.filePath);
   const { markdown, warning } = await toMarkdown(note);
   return { filename: safeFilename(stemOf(fileNameOf(note.filePath))) + '.md', content: markdown, warning };

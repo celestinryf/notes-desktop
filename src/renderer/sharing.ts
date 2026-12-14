@@ -7,7 +7,7 @@ import { escapeHtml } from './text.ts';
 import { toast } from './toast.ts';
 import { placePopover } from './popover.ts';
 import { isShown } from './band.ts';
-import { noticeIfSlow, oneAtATime } from './slow-notice.ts';
+import { noticeIfSlow, oneAtATimeEach } from './slow-notice.ts';
 
 interface SharingDeps {
   api: NotesApi;
@@ -45,11 +45,9 @@ export function createSharing({ api, flushSave, closeFind, GUEST, exportOfCurren
     placePopover(el.shareMenu, isShown(el.shareBtn) ? el.shareBtn : el.moreBtn);
   }
 
-  const copyConvertedMarkdown = oneAtATime(async () => {
-    const note = state.current;
-    if (!note) return;
-    const r = await noticeIfSlow(api.app.noteMarkdown(note.id), () => toast('Converting…'));
-    if (state.currentId !== note.id || lockedNow()) { toast('The note changed while converting; nothing was copied.'); return; }
+  const copyConvertedMarkdown = oneAtATimeEach(async (noteId: string) => {
+    const r = await noticeIfSlow(api.app.noteMarkdown(noteId), () => toast('Converting…'));
+    if (state.currentId !== noteId || lockedNow()) { toast('The note changed while converting; nothing was copied.'); return; }
     if (!r.ok) { toast('Could not copy: ' + r.error); return; }
     await api.app.copy({ text: r.content });
     toast('Copied as Markdown' + (r.warning ? '. ' + r.warning : ''));
@@ -71,7 +69,7 @@ export function createSharing({ api, flushSave, closeFind, GUEST, exportOfCurren
     const textless = H.holdsNoText(note);
     if ((BODY_EXPORTS.includes(action) && textless) || (MARKDOWN_EXPORTS.includes(action) && !H.sharesAsMarkdown(note))) { toast('Notes holds no text for this file, so it cannot be shared that way.'); return; }
     try {
-      if (action === 'copy-md' && textless) await copyConvertedMarkdown();
+      if (action === 'copy-md' && textless) await copyConvertedMarkdown(note.id);
       else if (action === 'copy-md') { await api.app.copy({ text: H.noteToMarkdown(note) }); toast('Copied as Markdown'); }
       else if (action === 'copy-text') { await api.app.copy({ text: titleLine + H.plainTextFromMarkdown(el.bodyInput.value) }); toast('Copied as plain text'); }
       else if (action === 'copy-html') { await api.app.copy({ text: H.noteToMarkdown(note), html: (note.title ? '<h1>' + escapeHtml(note.title) + '</h1>' : '') + currentHtml({ formulasAsTex: true }) }); toast('Copied as rich text'); }

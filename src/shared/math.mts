@@ -176,7 +176,7 @@ export function hasMath(md: string) {
   return found;
 }
 
-export function mathOpeners(markdown: string, atomEnd?: (at: number) => number) {
+function dollarsOutsideAtoms(markdown: string, atomEnd?: (at: number) => number) {
   const at: number[] = [];
   if (!markdown.includes('$')) return at;
   for (let i = 0; i < markdown.length; i++) {
@@ -184,34 +184,25 @@ export function mathOpeners(markdown: string, atomEnd?: (at: number) => number) 
     if (skip > i) { i = skip - 1; continue; }
     const c = markdown[i];
     if (c === '\\') { i++; continue; }
-    if (c === '$' && mathAt(markdown, i)) at.push(i);
+    if (c === '$') at.push(i);
   }
   return at;
 }
 
+export function mathOpeners(markdown: string, atomEnd?: (at: number) => number) {
+  return dollarsOutsideAtoms(markdown, atomEnd).filter((at) => mathAt(markdown, at));
+}
+
 export function escapeMathOpeners(markdown: string, atomEnd?: (at: number) => number) {
-  const escaped: number[] = [];
-  const shifted = (original: number) => original + escaped.filter((at) => at < original).length;
-  const unshifted = (at: number) => {
-    const before = escaped.filter((original, k) => original + k < at).length;
-    return escaped.some((original, k) => original + k === at) ? -1 : at - before;
-  };
-  const shiftedAtomEnd = atomEnd && ((at: number) => {
-    const original = unshifted(at);
-    const end = original < 0 ? -1 : atomEnd(original);
-    return end < 0 ? -1 : shifted(end);
-  });
-  let text = markdown;
-  for (;;) {
-    const openers = mathOpeners(text, shiftedAtomEnd);
-    if (!openers.length) return text;
-    escaped.push(...openers.map(unshifted));
-    escaped.sort((a, b) => a - b);
-    text = '';
-    let from = 0;
-    for (const original of escaped) { text += markdown.slice(from, original) + '\\'; from = original; }
-    text += markdown.slice(from);
+  const dollars = dollarsOutsideAtoms(markdown, atomEnd);
+  let rest = '';
+  let end = markdown.length;
+  for (let k = dollars.length - 1; k >= 0; k--) {
+    rest = markdown.slice(dollars[k], end) + rest;
+    end = dollars[k];
+    if (mathAt(rest, 0)) rest = '\\' + rest;
   }
+  return markdown.slice(0, end) + rest;
 }
 
 function escapeDollars(latex: string, pair: boolean) {

@@ -117,3 +117,12 @@ test('Convert to plain text goes through the same PDF reading', async () => {
 test('makePdf refuses a font it does not know', async () => {
   await assert.rejects(makePdf(path.join(tmpDir('notes-pdf-md-'), 'bad.pdf'), [[{ top: 100, runs: [['x', 'serif']] }]]), /Unknown fixture font: serif/);
 });
+
+test('Save as Markdown on an empty Word or spreadsheet note Notes cannot convert keeps the note export', async () => {
+  const plain = { filename: 'empty.odt.md', content: '# empty.odt\n\n\n' };
+  for (const [file, fileKind] of [['empty.odt', 'docx'], ['old.doc', 'docx'], ['notes.rtf', 'docx'], ['sheet.ods', 'sheet']]) {
+    const note = { id: 'e1', title: file, body: '', tags: [], folderId: null, filePath: path.join(tmpDir('notes-pdf-md-'), file), fileKind, lock: null };
+    if (convert.options(note).some((o) => o.to === 'md')) continue;
+    assert.deepEqual(await convert.exportMarkdown(note, plain), { ...plain, warning: '' }, file);
+  }
+});

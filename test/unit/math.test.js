@@ -416,3 +416,14 @@ test('mathOpeners skips what the caller marks as already-formula', () => {
 test('a dollar with no closer is not retried from inside, as in Pandoc', () => {
   assert.equal(render('$\\text{a $b$ c}$'), '<p>$\\text{a <M>b</M> c}$</p>\n');
 });
+
+test('escapeMathOpeners stays fast on a long run of dollars, with and without code spans', () => {
+  const s = 'x`$$`' + '$'.repeat(8000) + 'a$';
+  const ends = new Map([[1, 5]]);
+  for (const atomEnd of [undefined, (at) => ends.get(at) ?? -1]) {
+    const started = Date.now();
+    const out = M.escapeMathOpeners(s, atomEnd);
+    assert.ok(Date.now() - started < 2000, 'took ' + (Date.now() - started) + ' ms');
+    assert.equal(M.hasMath(out), false);
+  }
+});

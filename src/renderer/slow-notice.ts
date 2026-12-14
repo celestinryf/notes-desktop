@@ -5,10 +5,18 @@ export function noticeIfSlow<T>(work: Promise<T>, notice: () => void, ms = SLOW_
   return work.finally(() => clearTimeout(timer));
 }
 
-export function oneAtATime(job: () => Promise<void>) {
-  let running: Promise<void> | null = null;
-  return () => {
-    if (!running) running = job().finally(() => { running = null; });
-    return running;
+export function oneAtATimeEach<K>(job: (key: K) => Promise<void>) {
+  const running = new Map<K, Promise<void>>();
+  return (key: K) => {
+    const current = running.get(key);
+    if (current) return current;
+    const started = job(key).finally(() => { running.delete(key); });
+    running.set(key, started);
+    return started;
   };
+}
+
+export function oneAtATime(job: () => Promise<void>) {
+  const each = oneAtATimeEach<null>(() => job());
+  return () => each(null);
 }
