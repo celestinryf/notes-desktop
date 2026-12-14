@@ -1682,6 +1682,7 @@ test('share a PDF note: Markdown items convert the PDF, and items that would exp
     fs.writeFileSync(pngPath, Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a1c70000000049454e44ae426082', 'hex'));
     await page.evaluate((p) => window.notesApi.files.link([p]), pngPath);
     await waitFor('image linked', () => readNotes().notes.some((n) => n.filePath === pngPath));
+    await page.click('.nav-item[data-view="all"]');
     await waitFor('image listed', () => revealRow({ text: 'picture.png' }), 8000);
     await clickRow('picture.png');
     await waitForDom(() => document.getElementById('titleInput').value === 'picture.png');
