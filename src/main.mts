@@ -1551,17 +1551,33 @@ function main() {
   handle('app:openDataFolder', () => shell.openPath(DATA_DIR));
   handle('app:openExternal', (_e, url) => { if (H.isOpenableLink(url)) shell.openExternal(url); });
 
-  handle('app:exportNote', async (_e, id) => {
+  async function noteMarkdown(id: string) {
     const out = store.exportNote(id);
-    if (!out) return { ok: false };
+    const note = store.get(id);
+    return out && note ? convert.exportMarkdown(note, out) : null;
+  }
+
+  async function noteMarkdownResult(id: unknown): Promise<NoteMarkdownResult> {
+    if (typeof id !== 'string') return { ok: false, error: 'That note is gone.' };
+    try {
+      const out = await noteMarkdown(id);
+      return out ? { ok: true, ...out } : { ok: false, error: 'That note is gone.' };
+    } catch (err) { return { ok: false, error: err.message }; }
+  }
+
+  handle('app:noteMarkdown', (_e, id) => noteMarkdownResult(id));
+
+  handle('app:exportNote', async (_e, id) => {
+    const out = await noteMarkdownResult(id);
+    if (!out.ok) return out;
     const { canceled, filePath } = await saveDialog({
       title: 'Export note as Markdown',
       defaultPath: path.join(app.getPath('documents'), out.filename),
       filters: [{ name: 'Markdown', extensions: ['md'] }, { name: 'Text', extensions: ['txt'] }],
     });
     if (canceled || !filePath) return { ok: false, canceled: true };
-    fs.writeFileSync(filePath, out.content, 'utf8');
-    return { ok: true, filePath };
+    try { fs.writeFileSync(filePath, out.content, 'utf8'); } catch (err) { return { ok: false, error: err.message }; }
+    return { ok: true, filePath, warning: out.warning };
   });
 
   handle('app:copy', async (_e, data) => {

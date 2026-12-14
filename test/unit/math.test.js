@@ -158,6 +158,39 @@ test('escapeMathOpeners escapes each dollar that would open math, and only those
   for (const s of ['$a$', '$a$ $b$', '$a$b$', '$$x$$', 'x $$\ny\n$$']) assert.equal(M.hasMath(M.escapeMathOpeners(s)), false, s);
 });
 
+test('escapeMathOpeners keeps going when escaping one dollar lets an earlier one open math', () => {
+  assert.equal(M.escapeMathOpeners('zk$x +$5a**$ end'), 'zk\\$x +\\$5a**$ end');
+  assert.equal(M.hasMath(M.escapeMathOpeners('zk$x +$5a**$ end')), false);
+  const ends = new Map([[3, 6]]);
+  assert.equal(M.escapeMathOpeners('a $`$`b +$5c$ d', (at) => ends.get(at) ?? -1), 'a \\$`$`b +\\$5c$ d', 'what the caller marks as code is left alone');
+});
+
+test('escapeMathOpeners reads a backslash before a line break the way the math parser does', () => {
+  assert.equal(M.escapeMathOpeners('$$a\\\n\nb$$'), '\\$$a\\\n\nb$$', 'an escaped line break does not start a blank line, so the block still closes');
+  assert.equal(M.escapeMathOpeners('$$a\\\\\n\nb$$'), '$$a\\\\\n\nb$$', 'after an escaped backslash the blank line ends the block');
+  assert.equal(M.escapeMathOpeners('$$a\n\nb$$'), '$$a\n\nb$$');
+  assert.equal(M.escapeMathOpeners('$$a\\\n b$$ c'), '\\$$a\\\n b$$ c');
+  assert.equal(M.escapeMathOpeners('$a\\\nb$'), '$a\\\nb$', 'inline math never crosses a line break, escaped or not');
+});
+
+test('property: after escapeMathOpeners nothing opens math and the text reads the same (seeded, 3000 strings)', () => {
+  let seed = 2026;
+  const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const chars = '$$$ab5 *.\\\n';
+  for (let i = 0; i < 3000; i++) {
+    const s = Array.from({ length: 1 + Math.floor(rand() * 16) }, () => chars[Math.floor(rand() * chars.length)]).join('');
+    const out = M.escapeMathOpeners(s);
+    assert.deepEqual(M.mathOpeners(out), [], JSON.stringify(s) + ' -> ' + JSON.stringify(out));
+    assert.equal(M.hasMath(out), false, JSON.stringify(s) + ' -> ' + JSON.stringify(out));
+    let j = 0;
+    for (let k = 0; k < out.length; k++) {
+      if (out[k] === s[j]) j++;
+      else assert.ok(out[k] === '\\' && out[k + 1] === '$', 'only backslashes before dollars are added: ' + JSON.stringify(s) + ' -> ' + JSON.stringify(out));
+    }
+    assert.equal(j, s.length, JSON.stringify(s) + ' -> ' + JSON.stringify(out));
+  }
+});
+
 test('inline TeX is made safe to save between single dollars', () => {
   assert.equal(M.inlineLatexForSaving('  a + b  '), 'a + b');
   assert.equal(M.inlineLatexForSaving('a\n  + b'), 'a + b');
@@ -390,4 +423,62 @@ test('mathOpeners skips what the caller marks as already-formula', () => {
 
 test('a dollar with no closer is not retried from inside, as in Pandoc', () => {
   assert.equal(render('$\\text{a $b$ c}$'), '<p>$\\text{a <M>b</M> c}$</p>\n');
+});
+
+test('escapeMathOpeners on a long run of dollars grows in step with its length, with and without code spans', () => {
+  const dollars = (n) => 'x`$$`' + '$'.repeat(n) + 'a$';
+  const ends = new Map([[1, 5]]);
+  for (const atomEnd of [undefined, (at) => ends.get(at) ?? -1]) {
+    M.escapeMathOpeners(dollars(2000), atomEnd);
+    const bestOf = (s) => Math.min(...Array.from({ length: 5 }, () => {
+      const started = process.hrtime.bigint();
+      M.escapeMathOpeners(s, atomEnd);
+      return Number(process.hrtime.bigint() - started) / 1e6;
+    }));
+    const ratio = bestOf(dollars(32000)) / bestOf(dollars(2000));
+    assert.ok(ratio < 64, 'sixteen times the dollars took ' + ratio.toFixed(1) + ' times as long');
+    assert.equal(M.hasMath(M.escapeMathOpeners(dollars(32000), atomEnd)), false);
+  }
+});
+
+function escapeOneDollarAtATime(markdown, atomEnd) {
+  const dollars = [];
+  for (let i = 0; i < markdown.length; i++) {
+    const skip = atomEnd ? atomEnd(i) : -1;
+    if (skip > i) { i = skip - 1; continue; }
+    if (markdown[i] === '\\') { i++; continue; }
+    if (markdown[i] === '$') dollars.push(i);
+  }
+  let rest = '';
+  let end = markdown.length;
+  for (let k = dollars.length - 1; k >= 0; k--) {
+    rest = markdown.slice(dollars[k], end) + rest;
+    end = dollars[k];
+    if (M.mathAt(rest, 0)) rest = '\\' + rest;
+  }
+  return markdown.slice(0, end) + rest;
+}
+
+function codeSpanEnds(s) {
+  const ends = new Map();
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== '`') continue;
+    const close = s.indexOf('`', i + 1);
+    if (close < 0) break;
+    ends.set(i, close + 1);
+    i = close;
+  }
+  return (at) => ends.get(at) ?? -1;
+}
+
+test('property: escapeMathOpeners matches escaping one dollar at a time from the right, re-reading the text after each (seeded, 20000 strings)', () => {
+  let seed = 4242;
+  const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const chars = '$$$$ab5 \t\r\n\n\\\\`';
+  for (let i = 0; i < 20000; i++) {
+    const s = Array.from({ length: Math.floor(rand() * 24) }, () => chars[Math.floor(rand() * chars.length)]).join('');
+    for (const atomEnd of [undefined, codeSpanEnds(s)]) {
+      assert.equal(M.escapeMathOpeners(s, atomEnd), escapeOneDollarAtATime(s, atomEnd), JSON.stringify(s) + (atomEnd ? ' with code spans' : ''));
+    }
+  }
 });

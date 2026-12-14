@@ -2483,7 +2483,7 @@ class Store {
     if (mtime === note.fileMtime && !rekind) return { changed: false, missing: false };
     const kind = rekind ? known : note.fileKind;
     let body = rekind ? '' : note.body;
-    if (kind !== null && F.TEXTED_KINDS.has(kind)) {
+    if (kind !== null && H.TEXTED_KINDS.has(kind)) {
       const read = await F.readNoteText(kind, note.filePath);
       if (typeof read.body === 'string') body = read.body;
     }

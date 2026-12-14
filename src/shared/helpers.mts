@@ -5,6 +5,7 @@ const UNTITLED = 'Untitled';
 
 type TitleSource = Partial<Pick<Note, 'title' | 'body'>> | null | undefined;
 type FileSource = Partial<Pick<Note, 'filePath' | 'fileKind'>> | null | undefined;
+type FileWithText = Partial<Pick<Note, 'filePath' | 'fileKind' | 'body'>> | null | undefined;
 type Sortable = Partial<Pick<Note, 'title' | 'body'>> & Pick<Note, 'pinned' | 'createdAt' | 'updatedAt'>;
 type PaneName = 'sidebarWidth' | 'listWidth';
 
@@ -586,6 +587,17 @@ function webLinkName(url: string) {
   return parsed.port ? host + ' ' + parsed.port : host;
 }
 
+const TEXTED_KINDS: ReadonlySet<FileKind> = new Set<FileKind>(['text', 'docx', 'sheet']);
+
+function holdsNoText(note: FileWithText) {
+  if (!note || !note.filePath || !note.fileKind || note.fileKind === 'text') return false;
+  return !TEXTED_KINDS.has(note.fileKind) || !String(note.body || '').trim();
+}
+
+function sharesAsMarkdown(note: FileWithText) {
+  return !holdsNoText(note) || (!!note && note.fileKind !== 'image');
+}
+
 function isOoxmlWordFile(note: FileSource) {
   return !!(note && note.filePath && note.fileKind === 'docx' && OOXML_EXT.has(extOf(note.filePath)));
 }
@@ -737,7 +749,7 @@ export {
   splitFrontMatter, readFrontMatter, frontMatterText, YAML_KEY_LINE,
   isObjectLike, isRecord, GITHUB_CANCELLED, validRepoName, repoNameProblem, isGitHubHttps, githubButtonLabel, accountSentence, isAuthFailure, stringItems, tenths, traceClock, msSince, isRecycleBinPath, isWindowsBinPath, isLinkedFile, isOpenableLink, gitErrorText, isLinkedNotice,
   fuzzyScore,
-  splitAtHeadings, headingTitle, extOf, fileNameOf, isViewerOnlyFile, isPlainTextFile, isNonMarkdownFile, isTexFile, isTableFile, isHtmlPageFile, isWebLinkFile, isPageFile, hasOwnView, webLinkTarget, webLinkFileText, isLoopbackHost, loopbackUrl, webAddressFrom, localPageAddress, webLinkName, WEB_LINK_EXT, NOTE_FILE_EXT, isOoxmlWordFile, imageBaseFor, fileStamp,
+  splitAtHeadings, headingTitle, extOf, fileNameOf, isViewerOnlyFile, isPlainTextFile, isNonMarkdownFile, isTexFile, isTableFile, isHtmlPageFile, isWebLinkFile, isPageFile, hasOwnView, webLinkTarget, webLinkFileText, isLoopbackHost, loopbackUrl, webAddressFrom, localPageAddress, webLinkName, WEB_LINK_EXT, NOTE_FILE_EXT, isOoxmlWordFile, holdsNoText, sharesAsMarkdown, TEXTED_KINDS, imageBaseFor, fileStamp,
   MAX_TEXT_BYTES, WORD_EXT, OOXML_EXT, WORD_TO_DOCX_EXT, IMAGE_EXT, IMAGE_MIME, SHEET_EXT, SHEET_TO_XLSX_EXT, CRAFT_OF, ZIP_DOC_EXT,
   UNTITLED, deriveTitle, firstLine, truncate, snippet, relativeTime, parseTags, toggleTaskAt,
   countWords, countLines, tokenize, searchHay, matchesQuery, sortNotes, outlineRow, listRow, matchExcerpt, parseAccelerator, displayAccelerator,

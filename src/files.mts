@@ -178,7 +178,6 @@ async function readOfficeText(filePath: string) {
   return out;
 }
 
-const TEXTED_KINDS = new Set(['text', 'docx', 'sheet']);
 async function readNoteText(kind: FileKind | null, filePath: string) {
   if (kind === 'text') return readText(filePath);
   if (kind === 'docx') return readDocxText(filePath);
@@ -319,4 +318,4 @@ function safeList(dir: string) {
   try { return fs.readdirSync(dir); } catch (_) { return []; }
 }
 
-export { kindOf, extOf, readText, readTextAsync, mtimeOfAsync, writeTextInPlace, readDocxText, readDocumentBuffer, readOfficeText, readNoteText, TEXTED_KINDS, readImage, odtText, rtfText, mtimeOf, pathKey, discoverAgentFiles, TEXT_EXT };
+export { kindOf, extOf, readText, readTextAsync, mtimeOfAsync, writeTextInPlace, readDocxText, readDocumentBuffer, readOfficeText, readNoteText, readImage, odtText, rtfText, mtimeOf, pathKey, discoverAgentFiles, TEXT_EXT };

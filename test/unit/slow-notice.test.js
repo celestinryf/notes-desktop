@@ -2,8 +2,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-let noticeIfSlow, oneAtATime, SLOW_NOTICE_MS;
-test.before(async () => { ({ noticeIfSlow, oneAtATime, SLOW_NOTICE_MS } = await import('../../src/renderer/slow-notice.ts')); });
+let noticeIfSlow, oneAtATime, oneAtATimeEach, SLOW_NOTICE_MS;
+test.before(async () => { ({ noticeIfSlow, oneAtATime, oneAtATimeEach, SLOW_NOTICE_MS } = await import('../../src/renderer/slow-notice.ts')); });
 
 function deferred() {
   let resolve, reject;
@@ -67,4 +67,28 @@ test('a failed run does not block the next one', async () => {
   await assert.rejects(save(), /first fails/);
   await save();
   assert.equal(runs, 2);
+});
+
+test('one at a time for each key: the same key joins the running call, another key starts its own', async () => {
+  const gates = { a: deferred(), b: deferred() };
+  const started = [];
+  const copy = oneAtATimeEach(async (key) => { started.push(key); await gates[key].promise; });
+  const first = copy('a');
+  assert.equal(copy('a'), first, 'a second click on the same note joins the first');
+  const other = copy('b');
+  assert.notEqual(other, first, 'another note is not dropped');
+  assert.deepEqual(started, ['a', 'b']);
+  gates.a.resolve();
+  gates.b.resolve();
+  await Promise.all([first, other]);
+  await copy('a');
+  assert.deepEqual(started, ['a', 'b', 'a'], 'a key runs again once its call ended');
+});
+
+test('one at a time for each key: a failure frees the key', async () => {
+  let calls = 0;
+  const run = oneAtATimeEach(async () => { calls++; if (calls === 1) throw new Error('boom'); });
+  await assert.rejects(run('k'), /boom/);
+  await run('k');
+  assert.equal(calls, 2);
 });

@@ -176,7 +176,7 @@ export function hasMath(md: string) {
   return found;
 }
 
-export function mathOpeners(markdown: string, atomEnd?: (at: number) => number) {
+function dollarsOutsideAtoms(markdown: string, atomEnd?: (at: number) => number) {
   const at: number[] = [];
   if (!markdown.includes('$')) return at;
   for (let i = 0; i < markdown.length; i++) {
@@ -184,18 +184,62 @@ export function mathOpeners(markdown: string, atomEnd?: (at: number) => number) 
     if (skip > i) { i = skip - 1; continue; }
     const c = markdown[i];
     if (c === '\\') { i++; continue; }
-    if (c === '$' && mathAt(markdown, i)) at.push(i);
+    if (c === '$') at.push(i);
   }
   return at;
 }
 
-export function escapeMathOpeners(markdown: string) {
-  const openers = mathOpeners(markdown);
-  if (!openers.length) return markdown;
+export function mathOpeners(markdown: string, atomEnd?: (at: number) => number) {
+  return dollarsOutsideAtoms(markdown, atomEnd).filter((at) => mathAt(markdown, at));
+}
+
+function afterOddBackslashes(s: string) {
+  const escaped = new Uint8Array(s.length + 2);
+  let run = 0;
+  for (let i = 0; i < s.length; i++) {
+    escaped[i] = run % 2;
+    run = s[i] === '\\' ? run + 1 : 0;
+  }
+  return escaped;
+}
+
+export function escapeMathOpeners(markdown: string, atomEnd?: (at: number) => number) {
+  const s = markdown;
+  const n = s.length;
+  const dollars = dollarsOutsideAtoms(s, atomEnd);
+  if (!dollars.length) return s;
+  const candidate = new Uint8Array(n + 2);
+  for (const at of dollars) candidate[at] = 1;
+  const backslashed = afterOddBackslashes(s);
+  const escaped = new Uint8Array(n + 2);
+  const inlineStop = new Int32Array(n + 2).fill(n);
+  const displayStop = new Int32Array(n + 2).fill(n);
+  const live = (i: number) => s[i] === '$' && !backslashed[i] && !escaped[i];
+  const opens = (at: number) => {
+    if (live(at + 1)) {
+      const stop = displayStop[at + 2];
+      return stop < n && s[stop] === '$' && stop !== at + 2;
+    }
+    const stop = inlineStop[at + 1];
+    return !isSpace(s[at + 1]) && stop < n && s[stop] === '$' && !isSpace(s[stop - 1]) && !isDigit(s[stop + 1]);
+  };
+  let blankLineFollows = true;
+  for (let i = n - 1; i >= 0; i--) {
+    if (candidate[i] && opens(i)) escaped[i] = 1;
+    const c = s[i];
+    const blankLineEndsHere = c === '\n' && !backslashed[i] && blankLineFollows;
+    inlineStop[i] = c === '\n' || live(i) ? i : inlineStop[i + 1];
+    displayStop[i] = blankLineEndsHere || (live(i) && live(i + 1)) ? i : displayStop[i + 1];
+    blankLineFollows = c === '\n' || ((c === ' ' || c === '\t' || c === '\r') && blankLineFollows);
+  }
   let out = '';
   let from = 0;
-  for (const i of openers) { out += markdown.slice(from, i) + '\\'; from = i; }
-  return out + markdown.slice(from);
+  for (const at of dollars) {
+    if (!escaped[at]) continue;
+    out += s.slice(from, at) + '\\';
+    from = at;
+  }
+  return out + s.slice(from);
 }
 
 function escapeDollars(latex: string, pair: boolean) {
