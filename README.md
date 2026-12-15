@@ -10,6 +10,7 @@ A notes app for Windows that opens from anywhere with **Ctrl+Alt+N**. It keeps y
 - [Install and run](#install-and-run)
 - [What it does](#what-it-does)
 - [Files it opens](#files-it-opens)
+- [Companion tools](#companion-tools)
 - [Vaults and git sync](#vaults-and-git-sync)
 - [Claude Code panel](#claude-code-panel)
 - [Keyboard shortcuts](#keyboard-shortcuts)
@@ -31,6 +32,7 @@ pnpm start
 `pnpm install:shortcuts` adds Notes to the Start Menu and the desktop and starts it.
 
 - **The hotkey:** Ctrl+Alt+N shows or hides Notes from any app, and Esc hides it. If another app already holds Ctrl+Alt+N, Notes takes Ctrl+Shift+Alt+N, Ctrl+Alt+J or Ctrl+Alt+F12 and says which one in Settings. You can change it in Settings (Ctrl+,).
+- **Optional programs:** Word and spreadsheet editing, LaTeX compiling and the Claude Code panel need other programs installed first; see [Companion tools](#companion-tools).
 - **The tray:** closing the window hides Notes; the tray icon shows it again, starts a new note or sticky note, and quits.
 - **Start at sign-in:** on by default, so the hotkey always works. Turn it off in Settings › General ("Start Notes when I sign in") or in the tray menu ("Start at login").
 
@@ -80,20 +82,60 @@ Open a file with Ctrl+O, **Open file…** at the bottom left, or by dropping it 
 |---|---|
 | Markdown (`.md`) | The rendered editor, saved back as Markdown |
 | Plain text (`.txt`) | A plain text box |
-| LaTeX, code and config (`.tex`, `.py`, `.js`, `.json` and dozens more) | A code editor with highlighting and line numbers |
+| LaTeX, code and config (`.tex`, `.py`, `.js`, `.json` and dozens more) | A code editor with highlighting and line numbers; `.tex` compiles when TeX is installed ([Companion tools](#companion-tools)) |
 | `.csv`, `.tsv` | A table; Ctrl+E edits the text |
 | Images (`.png`, `.jpg`, `.gif`, `.webp`, `.bmp`, `.ico`, `.avif`) | A viewer, fitted to the pane or at actual size |
 | PDF | A viewer where you can highlight, add text, draw, sign, comment, fill forms and reorder pages. The original is backed up before each save |
-| Word (`.docx`) | A simple editor for text, bold, italic and underline, with the document's layout |
-| Spreadsheets (`.xlsx`, `.xls`, `.ods` and others) | Through GridCraft (below); otherwise "Open with…" opens them in their own app |
+| Word (`.docx`) | WordCraft when it is installed ([Companion tools](#companion-tools)); otherwise a simple editor for text, bold, italic and underline, with the document's layout |
+| Spreadsheets (`.xlsx`, `.xls`, `.ods` and others) | Through GridCraft ([Companion tools](#companion-tools)); otherwise "Open with…" opens them in their own app |
 
 - **Convert to…** saves a copy in another format (Markdown, text, HTML, Word or PDF) next to the original, and never overwrites a file. Copies made from a PDF or a spreadsheet keep only the text.
 - Any other text file up to 4 MB opens as text.
 - **Open with…** opens the file in its usual app.
-- **WordCraft and GridCraft (optional):** Notes can host two web apps built from Rust: [WordCraft](https://github.com/celestinryf/wordcraft), a full word processor for the Word family, and [GridCraft](https://github.com/celestinryf/gridcraft), a spreadsheet. Notes looks for their web builds in `%USERPROFILE%\wordcraft\dist\web` and `%USERPROFILE%\gridcraft\dist\web`, or in the folders named by `NOTES_APP_WORDCRAFT_DIR` and `NOTES_APP_GRIDCRAFT_DIR`.
-- **MarkItDown (optional):** with Microsoft's [MarkItDown](https://github.com/microsoft/markitdown) installed (`pip install "markitdown[all]"`), search also finds the text inside `.xlsx` and `.xls` files.
+- **Word, spreadsheets, spreadsheet search and LaTeX need other programs.** See [Companion tools](#companion-tools) for what to install.
 
 ![The command palette, in the light theme with the Rose colour scheme](docs/screenshots/command-palette.png)
+
+## Companion tools
+
+`pnpm install` is enough to run Notes, but several features come from other programs that are **not** in this repository. Without them Notes still starts and falls back, so a plain clone can look as if the feature does not exist. Install what you want, then restart Notes.
+
+| Tool | Gives Notes | Without it | Where Notes finds it |
+|---|---|---|---|
+| [WordCraft](https://github.com/celestinryf/wordcraft) (our fork) | Full word processor for `.docx`, `.docm`, `.dotx`, `.dotm`, `.doc`, `.dot`, `.rtf`, `.odt` | `.docx` opens in the simple editor; the other formats show a banner and "Open in default app" | `~/wordcraft/dist/web`, or the folder in `NOTES_APP_WORDCRAFT_DIR` |
+| [GridCraft](https://github.com/celestinryf/gridcraft) (our fork) | Spreadsheets: `.xlsx`, `.xlsm`, `.xls`, `.xlsb`, `.ods` | A banner and "Open with…" | `~/gridcraft/dist/web`, or the folder in `NOTES_APP_GRIDCRAFT_DIR` |
+| [MarkItDown](https://github.com/microsoft/markitdown) | Search inside `.xlsx`, `.xls`, `.epub`, `.msg` and `.zip` files; "Convert to…" for spreadsheets | Search matches those files by name only | `markitdown` on PATH, or the file in `NOTES_APP_MARKITDOWN_BIN` |
+| [Claude Code](https://github.com/anthropics/claude-code) | The Claude Code panel (Ctrl+Shift+A) | The panel says Claude Code was not found | `claude` on PATH, or the file in `NOTES_APP_CLAUDE_BIN` |
+| [MiKTeX](https://miktex.org) or [TeX Live](https://tug.org/texlive/) | Compiling `.tex` files to PDF, with SyncTeX | "Compile" says it could not find TeX | `pdflatex` and `kpsewhich` on PATH, MiKTeX or TeX Live's usual folders, or the folder in `NOTES_APP_TEX_DIR` |
+
+Install WordCraft and GridCraft from **the `celestinryf` forks**, not from `storytold/*`. Only the forks have the hosted mode Notes talks to (a `?host` page that takes the file from Notes and hands the saved bytes back). Upstream builds do not speak that protocol.
+
+### How WordCraft and GridCraft connect
+
+Both are Rust apps compiled to WebAssembly. Notes serves the build folder to itself as `wordcraft://app` and `gridcraft://app`, shows each in a frame, and sends it the file's bytes with `postMessage`. When you save, the frame sends the new bytes back and Notes writes them to the file, after checking the file did not change on disk meanwhile.
+
+Build once per app (about the same steps for both). You need [Rust](https://rustup.rs) 1.90 or newer, the WebAssembly target, and [Trunk](https://trunkrs.dev):
+
+```
+rustup target add wasm32-unknown-unknown
+cargo install trunk --locked
+git clone https://github.com/celestinryf/wordcraft.git ~/wordcraft
+cd ~/wordcraft/apps/wordcraft-web
+trunk build --release
+git clone https://github.com/celestinryf/gridcraft.git ~/gridcraft
+cd ~/gridcraft/apps/gridcraft-web
+trunk build --release
+```
+
+On Windows, `~` is `%USERPROFILE%` (`C:\Users\<you>`). The build lands in `dist/web` inside each repository, which is the folder Notes looks for. If you cloned somewhere else, set `NOTES_APP_WORDCRAFT_DIR` or `NOTES_APP_GRIDCRAFT_DIR` to that `dist/web` folder. Update later with `git pull` and `trunk build --release` again. On Windows the Rust build needs the Visual Studio Build Tools (C++ workload); on macOS it needs the Xcode command line tools (`xcode-select --install`).
+
+To check they loaded, open a `.docx` or `.xlsx` in Notes: a ribbon should appear instead of the simple editor or the banner. Setting `NOTES_APP_NO_CRAFTS=1` (or `NOTES_APP_NO_WORDCRAFT=1`, `NOTES_APP_NO_GRIDCRAFT=1`) turns them off on purpose.
+
+### The others
+
+- **MarkItDown:** `pip install "markitdown[all]"` (needs Python and pip). Check with `markitdown --version`.
+- **Claude Code:** `npm i -g @anthropic-ai/claude-code`, or the native installer. Run `claude` once in a terminal and sign in with a Claude account; Notes refuses to run it when it is set up to bill API credits.
+- **TeX:** install MiKTeX or TeX Live with its default packages. Check with `pdflatex --version` and `kpsewhich article.cls`.
 
 ## Vaults and git sync
 
