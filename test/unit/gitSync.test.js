@@ -199,7 +199,7 @@ test('with a notes folder, history commits its files instead of a copy of notes.
   assert.deepEqual(await sync.commit(), { ok: true, nothingToCommit: true });
 });
 
-test('history of the notes folder survives a nested repository, a stale lock and a case-only rename, and leaves other files out', { skip: !gitAvailable && 'git not installed' }, async () => {
+test('history of the notes folder survives a nested repository, a stale lock and a case-only rename, and leaves nested repositories out', { skip: !gitAvailable && 'git not installed' }, async () => {
   const dir = tmp();
   const tree = tmpDir('notes-git-tree2-');
   const sync = new GitSync(dir, { debounceMs: 10, workTree: () => tree });
@@ -212,7 +212,7 @@ test('history of the notes folder survives a nested repository, a stale lock and
   fs.writeFileSync(path.join(tree, 'case.md'), 'case one\n');
   fs.writeFileSync(path.join(tree, 'photo.png'), Buffer.alloc(64));
   assert.deepEqual(await sync.commit(), { ok: true });
-  assert.equal(git(sync.dir, ['ls-tree', '-r', '--name-only', 'HEAD']), 'case.md', 'the image and the nested repository stay out');
+  assert.equal(git(sync.dir, ['ls-tree', '-r', '--name-only', 'HEAD']), 'case.md\nphoto.png', 'the nested repository stays out; the image goes in');
   fs.writeFileSync(path.join(sync.gitDir, 'index.lock'), '');
   const old = new Date(Date.now() - 60000);
   fs.utimesSync(path.join(sync.gitDir, 'index.lock'), old, old);

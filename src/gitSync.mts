@@ -3,15 +3,24 @@ import path from 'node:path';
 import { run, runBytes, spawnGit, AUTHOR } from './git-run.mts';
 import type { GitRun } from './git-run.mts';
 import { pullInto } from './git-pull.mts';
+import { LFS_EXTS, isLfsPath, findLfs, configureLfs, pushLfs } from './git-lfs.mts';
 import type { PullResult } from './git-pull.mts';
-import { MAX_TEXT_BYTES, NOTE_FILE_EXT, isRecord, isAuthFailure } from './shared/helpers.mts';
+import { MAX_TEXT_BYTES, NOTE_FILE_EXT, isRecord, isAuthFailure, LINKED_NOTICE, SKIPPED_NOTICE } from './shared/helpers.mts';
 import { VersionClock, DEFAULT_TIMING, uniformTiming } from './version-timing.mts';
 import type { VersionTiming } from './version-timing.mts';
 
 const COPY_RETRIES = 8;
 const NOTE_EXTS = [...NOTE_FILE_EXT, 'mdlock'];
 const LINKED_DIR = '.linked';
-const TREE_EXCLUDE = ['*', '!*/'].concat(NOTE_EXTS.map((ext) => '!*.' + ext), ['.trash/', '.obsidian/']).join('\n') + '\n';
+const SECRET_PATTERNS = ['.env', '.env.*', '!.env.example', '!.env.sample', '!.env.template', '*.env', '.envrc', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', '*.kdbx', 'id_rsa*', 'id_dsa*', 'id_ecdsa*', 'id_ed25519*', '!*.pub', '.netrc', '_netrc', '.npmrc', '.pypirc', '.pgpass', '.git-credentials', 'credentials', 'credentials.json', '.credentials', 'secrets.json', 'secrets.yml', 'secrets.yaml', 'service-account*.json'];
+const SECRET_EXCLUDE = SECRET_PATTERNS.join('\n') + '\n';
+const JUNK_PATTERNS = ['.notes-*', '.trash/', '.obsidian/', '.DS_Store', 'Thumbs.db', 'desktop.ini', '~$*', '.~lock.*#', '*.tmp', '*.swp', '*~', 'node_modules/', '__pycache__/', '.venv/', 'venv/', '.pytest_cache/', '.next/', '.turbo/', '.parcel-cache/'];
+const TREE_EXCLUDE = JUNK_PATTERNS.join('\n') + '\n' + SECRET_EXCLUDE;
+const NO_LFS_EXCLUDE = LFS_EXTS.map((ext) => '*.' + ext).join('\n') + '\n';
+const MAX_PLAIN_BYTES = 50 * 1024 * 1024;
+const MAX_LFS_BYTES = 2 * 1024 * 1024 * 1024;
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+const NAMES_SHOWN = 3;
 const STALE_LOCK_MS = 10000;
 const COMMIT_TIMEOUT_MS = 10 * 60 * 1000;
 const HASH_BATCH = 500;
@@ -26,6 +35,7 @@ type LinkedFile = { id: string; filePath: string };
 type KeptOut = { id: string; filePath: string | null };
 type SeenFile = { mtimeMs: number; size: number; hash: string };
 type Pulled = { changed: string[], copies: string[] };
+type Skipped = { secrets: string[], tooBig: string[], noLfs: boolean };
 
 
 
@@ -99,6 +109,16 @@ function eachBlob(specs: string[], cwd: string, timeoutMs: number, visit: (index
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+const nameList = (rels: string[]) => rels.slice(0, NAMES_SHOWN).join(', ') + (rels.length > NAMES_SHOWN ? ' and ' + (rels.length - NAMES_SHOWN) + ' more' : '');
+
+function skippedNotice(skipped: Skipped) {
+  const parts = [];
+  if (skipped.secrets.length) parts.push(skipped.secrets.length + ' that look like secrets (' + nameList(skipped.secrets) + ')');
+  if (skipped.tooBig.length) parts.push(skipped.tooBig.length + ' over the size limit (' + nameList(skipped.tooBig) + ')');
+  if (skipped.noLfs) parts.push('PDFs, Office files, pictures and other large kinds, because Git LFS is missing');
+  return parts.length ? SKIPPED_NOTICE + parts.join('; ') + '.' : null;
+}
+
 class GitSync {
   dataDir: string;
   source: string;
@@ -123,6 +143,8 @@ class GitSync {
   remoteEnv: (url: string) => Record<string, string> | undefined;
   onAuthFailed: (url: string) => Promise<unknown>;
   lastSyncTry: number;
+  lfs: string | null;
+  skipped: Skipped;
   constructor(dataDir: string, opts?: { debounceMs?: number, timing?: Partial<VersionTiming>, now?: () => number, onChange?: (state: GitState) => void, beforeSnapshot?: () => void, workTree?: () => string | null, linkedFiles?: () => LinkedFile[], keptOut?: () => KeptOut[], discardFile?: (absPath: string) => Promise<void>, onPulled?: (pulled: Pulled) => void | Promise<void>, remoteEnv?: (url: string) => Record<string, string> | undefined, onAuthFailed?: (url: string) => Promise<unknown> }) {
     opts = opts || {};
     this.dataDir = dataDir;
@@ -148,6 +170,8 @@ class GitSync {
     this.remoteEnv = opts.remoteEnv || (() => undefined);
     this.onAuthFailed = opts.onAuthFailed || (async () => false);
     this.lastSyncTry = 0;
+    this.lfs = null;
+    this.skipped = { secrets: [], tooBig: [], noLfs: false };
   }
 
   _inTree(tree: string, args: string[], timeoutMs?: number, input?: string) {
@@ -160,10 +184,57 @@ class GitSync {
 
   _treeExclude() {
     const file = path.join(this.dir, '.notes-tree-exclude');
+    const wanted = TREE_EXCLUDE + (this.lfs ? '' : NO_LFS_EXCLUDE);
     let have = '';
     try { have = fs.readFileSync(file, 'utf8'); } catch (_) {  }
-    if (!have.startsWith(TREE_EXCLUDE)) fs.writeFileSync(file, TREE_EXCLUDE);
+    if (!have.startsWith(wanted) || (this.lfs && have.includes(NO_LFS_EXCLUDE))) fs.writeFileSync(file, wanted);
     return file;
+  }
+
+  _secretExclude() {
+    const file = path.join(this.dir, '.notes-secret-exclude');
+    let have = '';
+    try { have = fs.readFileSync(file, 'utf8'); } catch (_) {  }
+    if (have !== SECRET_EXCLUDE) fs.writeFileSync(file, SECRET_EXCLUDE);
+    return file;
+  }
+
+  async _findSecrets(tree: string) {
+    const r = await this._inTree(tree, ['ls-files', '-z', '--others', '--ignored', '--exclude-from=' + this._secretExclude(), '--', '.', ':(exclude).trash', ':(exclude)' + LINKED_DIR], 120000);
+    return r.ok ? r.stdout.split('\0').filter(Boolean).sort() : [];
+  }
+
+  _tooBigFile() {
+    return path.join(this.gitDir, 'notes-too-big');
+  }
+
+  _savedTooBig(): string[] {
+    try {
+      const saved: unknown = JSON.parse(fs.readFileSync(this._tooBigFile(), 'utf8'));
+      if (Array.isArray(saved)) return saved.filter((p): p is string => typeof p === 'string');
+    } catch (_) {  }
+    return [];
+  }
+
+  _isTooBig(tree: string, rel: string) {
+    try { return fs.statSync(path.join(tree, ...rel.split('/'))).size > (isLfsPath(rel) ? MAX_LFS_BYTES : MAX_PLAIN_BYTES); }
+    catch (_) { return false; }
+  }
+
+  async _holdBackTooBig(tree: string): Promise<GitRun> {
+    const head = await run(['rev-parse', '--verify', '-q', 'HEAD^{commit}'], this.dir);
+    const base = head.ok ? head.stdout.trim() : EMPTY_TREE;
+    const changed = await this._inTree(tree, ['diff', '--cached', '--name-only', '-z', '--no-renames', '--diff-filter=AM', base], 120000);
+    if (!changed.ok) return changed;
+    const candidates = new Set(changed.stdout.split('\0').filter(Boolean).concat(this._savedTooBig()));
+    const tooBig = Array.from(candidates).filter((rel) => this._isTooBig(tree, rel)).sort();
+    fs.writeFileSync(this._tooBigFile(), JSON.stringify(tooBig));
+    this.skipped.tooBig = tooBig;
+    if (!tooBig.length) return changed;
+    const input = tooBig.map((rel) => ':(icase,literal)' + rel).join('\0');
+    return head.ok
+      ? this._inTree(tree, ['reset', '-q', 'HEAD', '--pathspec-from-file=-', '--pathspec-file-nul'], 120000, input)
+      : this._unstage(tree, tooBig);
   }
 
   async _addTree(tree: string) {
@@ -193,6 +264,10 @@ class GitSync {
       const keptNow = this._keptOutOf(tree);
       const recleared = keptNow.length ? await this._unstage(tree, keptNow) : added;
       if (!recleared.ok) return recleared;
+      const held = await this._holdBackTooBig(tree);
+      if (!held.ok) return held;
+      this._keptOutOf(tree);
+      this.skipped.secrets = await this._findSecrets(tree);
       const linked = await this._stageLinked();
       this.linkedError = linked.ok ? null : linked.error || 'git could not stage them';
       if (!linked.ok) {
@@ -212,7 +287,8 @@ class GitSync {
       return rel && !path.isAbsolute(rel) && rel.split(path.sep)[0] !== '..' ? [rel.split(path.sep).join('/')] : [];
     });
     const file = path.join(this.gitDir, 'info', 'exclude');
-    const text = kept.map(ignoreLine).join('\n') + (kept.length ? '\n' : '');
+    const ignored = kept.concat(this._savedTooBig());
+    const text = ignored.map(ignoreLine).join('\n') + (ignored.length ? '\n' : '');
     let have: string | null = null;
     try { have = fs.readFileSync(file, 'utf8'); } catch (_) {  }
     if (have !== text) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); }
@@ -282,11 +358,13 @@ class GitSync {
 
   _keptError() {
     const last = this.state.lastError;
-    return last && /^(push|sync) failed/.test(last) ? last : this._linkedNotice();
+    return last && /^(push|sync) failed/.test(last) ? last : this._notice();
   }
 
-  _linkedNotice() {
-    return this.linkedError ? 'Files outside the notes folder were not saved to history: ' + this.linkedError : null;
+  _notice() {
+    const linked = this.linkedError ? LINKED_NOTICE + this.linkedError : null;
+    const skipped = this.workTree() ? skippedNotice(this.skipped) : null;
+    return [linked, skipped].filter(Boolean).join(' ') || null;
   }
 
   _staged() {
@@ -317,6 +395,7 @@ class GitSync {
     if (!this.state.enabled) { this._set({ pending: false }); return this.status(); }
     if (!(await this.available())) { this._set({ lastError: 'Notes could not start git.' }); return this.status(); }
     await this.ensureRepo();
+    await this._setUpLfs();
     if (wantedRemote && /^-/.test(wantedRemote)) { this._set({ remote: '', lastError: 'That does not look like a repository URL.' }); await this.syncRemote(''); }
     else await this.syncRemote(wantedRemote);
     await this.refreshCounts();
@@ -331,6 +410,14 @@ class GitSync {
     }
     this._set({ initialized: true });
     return true;
+  }
+
+  async _setUpLfs() {
+    const program = await findLfs(this.dir);
+    const set = program ? await configureLfs(this.dir, this.gitDir, program) : null;
+    this.lfs = set && set.ok ? program : null;
+    this.skipped.noLfs = !this.lfs;
+    if (set && !set.ok) console.error('[history] could not set up Git LFS', set.error);
   }
 
   async syncRemote(url: string) {
@@ -432,7 +519,7 @@ class GitSync {
     const r = await run(AUTHOR.concat(['commit', '-q', '-m', message || ('notes ' + stamp)]), this.dir, COMMIT_TIMEOUT_MS);
     if (!r.ok) { this.linkedSeen.clear(); this._set({ lastError: r.error, pending: this._changedSince(seen) }); return { ok: false, error: r.error }; }
     if (this.workTree()) { try { fs.rmSync(this.snapshot, { force: true }); } catch (_) {  } }
-    this._set({ lastError: this._linkedNotice(), pending: this._changedSince(seen) });
+    this._set({ lastError: this._notice(), pending: this._changedSince(seen) });
     await this.refreshCounts();
     return { ok: true };
   }
@@ -469,9 +556,13 @@ class GitSync {
   }
 
   async _pushNow(): Promise<GitResult> {
+    if (this.lfs) {
+      const uploaded = await pushLfs(this.dir, this.remoteEnv(this.state.remote));
+      if (!uploaded.ok) { this._set({ lastError: 'push failed: ' + uploaded.error }); await this._checkAuth(uploaded.error); return { ok: false, error: uploaded.error }; }
+    }
     const r = await run(['push', '-q', '-u', 'origin', 'HEAD:main'], this.dir, 60000, undefined, this.remoteEnv(this.state.remote));
     if (!r.ok) { this._set({ lastError: 'push failed: ' + r.error }); await this._checkAuth(r.error); return { ok: false, error: r.error }; }
-    this._set({ lastPushAt: this.now(), lastError: this._linkedNotice() });
+    this._set({ lastPushAt: this.now(), lastError: this._notice() });
     return { ok: true };
   }
 
@@ -495,7 +586,7 @@ class GitSync {
     const owned = await this._ownedLinked();
     if (!owned) { this._set({ lastError: 'sync failed: could not read which files this PC keeps' }); return { ok: false, error: 'could not read the index' }; }
     let r: PullResult;
-    try { r = await pullInto({ dir: this.dir, gitDir: this.gitDir, tree, now: this.now, discard: this.discardFile, env: this.remoteEnv(this.state.remote) }); }
+    try { r = await pullInto({ dir: this.dir, gitDir: this.gitDir, tree, lfs: this.lfs, now: this.now, discard: this.discardFile, env: this.remoteEnv(this.state.remote) }); }
     catch (err) { r = { ok: false, error: err instanceof Error ? err.message : String(err) }; }
     if (!r.ok) { this._set({ lastError: 'sync failed: ' + r.error }); await this._checkAuth(r.error); return { ok: false, error: r.error }; }
     if (r.changed.length || r.copies.length || r.merged) {

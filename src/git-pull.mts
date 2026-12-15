@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { run, runBytes, AUTHOR } from './git-run.mts';
+import { isLfsPath, parsePointer, lfsBlobIdOf, fetchLfs, smudgeInto } from './git-lfs.mts';
 
 type PullContext = {
   dir: string;
   gitDir: string;
   tree: string;
+  lfs: string | null;
   now: () => number;
   discard: (absPath: string) => Promise<void>;
   env?: Record<string, string>;
@@ -120,11 +122,16 @@ type Look = { oid: string, mtimeMs: number, size: number };
 async function lookAtFiles(dir: string, files: string[]) {
   const looks = new Map<string, Look>();
   const present = files.flatMap((f) => { try { const st = fs.statSync(f); return st.isFile() ? [{ f, st }] : []; } catch (_) { return []; } });
-  if (!present.length) return looks;
-  const r = await run(['hash-object', '--no-filters', '--stdin-paths'], dir, 120000, present.map((p) => p.f).join('\n') + '\n');
+  const plain = present.filter((p) => !isLfsPath(path.basename(p.f)));
+  for (const { f, st } of present.filter((p) => isLfsPath(path.basename(p.f)))) {
+    try { looks.set(f, { oid: await lfsBlobIdOf(f), mtimeMs: st.mtimeMs, size: st.size }); }
+    catch (err) { throw new Error('could not read the notes folder: ' + (err instanceof Error ? err.message : String(err))); }
+  }
+  if (!plain.length) return looks;
+  const r = await run(['hash-object', '--no-filters', '--stdin-paths'], dir, 120000, plain.map((p) => p.f).join('\n') + '\n');
   if (!r.ok) throw new Error('could not read the notes folder: ' + r.error);
   const got = r.stdout.split(/\r?\n/).filter((l) => /^[0-9a-f]{40,64}$/.test(l));
-  present.forEach(({ f, st }, i) => { if (got[i]) looks.set(f, { oid: got[i], mtimeMs: st.mtimeMs, size: st.size }); });
+  plain.forEach(({ f, st }, i) => { if (got[i]) looks.set(f, { oid: got[i], mtimeMs: st.mtimeMs, size: st.size }); });
   return looks;
 }
 
@@ -135,10 +142,19 @@ function stillAsLooked(file: string, look: Look | null) {
   return !!st && st.mtimeMs === look.mtimeMs && st.size === look.size;
 }
 
-function writeIfStill(file: string, data: Buffer, look: Look | null) {
+async function fillFile(ctx: PullContext, file: string, tmp: string, data: Buffer) {
+  const pointer = isLfsPath(path.basename(file)) ? parsePointer(data) : null;
+  if (!pointer) { fs.writeFileSync(tmp, data); return; }
+  if (!ctx.lfs || !(await smudgeInto(ctx.dir, ctx.lfs, data, tmp, ctx.env))) {
+    fs.rmSync(tmp, { force: true });
+    throw new Error('could not download ' + path.basename(file) + ' from Git LFS');
+  }
+}
+
+async function writeIfStill(ctx: PullContext, file: string, data: Buffer, look: Look | null) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = file + '.notes-sync-' + process.pid + '.tmp';
-  fs.writeFileSync(tmp, data);
+  await fillFile(ctx, file, tmp, data);
   if (!stillAsLooked(file, look)) { fs.rmSync(tmp, { force: true }); return false; }
   try { fs.renameSync(tmp, file); } catch (err) { fs.rmSync(tmp, { force: true }); throw err; }
   return true;
@@ -149,21 +165,21 @@ function unpark(parked: string, from: string) {
   else fs.rmSync(parked, { force: true });
 }
 
-function renameByCase(from: string, to: string, data: Buffer) {
+async function renameByCase(ctx: PullContext, from: string, to: string, data: Buffer) {
   const parked = from + '.notes-case-' + process.pid + '.tmp';
   fs.renameSync(from, parked);
   let written = false;
-  try { written = writeIfStill(to, data, null); }
+  try { written = await writeIfStill(ctx, to, data, null); }
   catch (err) { unpark(parked, from); throw err; }
   if (!written) { unpark(parked, from); return false; }
   try { fs.rmSync(parked, { force: true }); } catch (err) { console.error('[sync] could not remove ' + parked, err); }
   return true;
 }
 
-function writeCopy(ctx: PullContext, file: string, data: Buffer, stamp: string) {
+async function writeCopy(ctx: PullContext, file: string, data: Buffer, stamp: string) {
   const dir = path.dirname(file);
   const copy = path.join(dir, conflictName(path.basename(file), stamp, (c) => fs.existsSync(path.join(dir, c))));
-  writeIfStill(copy, data, null);
+  await writeIfStill(ctx, copy, data, null);
   return path.relative(ctx.tree, copy).split(path.sep).join('/');
 }
 
@@ -174,7 +190,7 @@ async function blobOf(ctx: PullContext, c: TreeChange) {
 }
 
 async function applyChanges(ctx: PullContext, changes: TreeChange[], stamp: string) {
-  const relevant = changes.filter((c) => isTracked(c.path));
+  const relevant = changes.filter((c) => isTracked(c.path) && (ctx.lfs || !isLfsPath(c.path)));
   const absOf = (rel: string) => path.join(ctx.tree, ...rel.split('/'));
   const looks = await lookAtFiles(ctx.dir, relevant.map((c) => absOf(c.path)));
   const changed: string[] = [];
@@ -188,11 +204,11 @@ async function applyChanges(ctx: PullContext, changes: TreeChange[], stamp: stri
       const from = absOf(gone.path), to = absOf(arriving.path);
       const look = looks.get(from) || null;
       const data = await blobOf(ctx, arriving);
-      const moved = !look ? writeIfStill(to, data, null)
-        : look.oid === gone.oldOid && stillAsLooked(from, look) ? renameByCase(from, to, data)
+      const moved = !look ? await writeIfStill(ctx, to, data, null)
+        : look.oid === gone.oldOid && stillAsLooked(from, look) ? await renameByCase(ctx, from, to, data)
         : look.oid === arriving.newOid;
       if (moved) changed.push(arriving.path);
-      else copies.push(writeCopy(ctx, to, data, stamp));
+      else copies.push(await writeCopy(ctx, to, data, stamp));
       continue;
     }
     for (const c of group) {
@@ -205,8 +221,8 @@ async function applyChanges(ctx: PullContext, changes: TreeChange[], stamp: stri
       }
       if (look && look.oid === c.newOid) continue;
       const data = await blobOf(ctx, c);
-      if (untouched && writeIfStill(file, data, look)) changed.push(c.path);
-      else copies.push(writeCopy(ctx, file, data, stamp));
+      if (untouched && await writeIfStill(ctx, file, data, look)) changed.push(c.path);
+      else copies.push(await writeCopy(ctx, file, data, stamp));
     }
   }
   return { changed, copies };
@@ -249,7 +265,12 @@ async function pullInto(ctx: PullContext): Promise<PullResult> {
     ? await run(['diff-tree', '-r', '-z', '--no-renames', '--raw', ours, target], ctx.dir, 120000)
     : await run(['ls-tree', '-r', '-z', target], ctx.dir, 120000);
   if (!diff.ok) return { ok: false, error: diff.error || 'could not compare versions' };
-  const applied = await applyChanges(ctx, ours ? parseDiffTree(diff.stdout) : parseLsTree(diff.stdout), stamp);
+  const changes = ours ? parseDiffTree(diff.stdout) : parseLsTree(diff.stdout);
+  if (ctx.lfs && changes.some((c) => c.newOid && isTracked(c.path) && isLfsPath(c.path))) {
+    const fetched = await fetchLfs(ctx.dir, target, ctx.env);
+    if (!fetched.ok) return { ok: false, error: 'could not download files from Git LFS: ' + fetched.error };
+  }
+  const applied = await applyChanges(ctx, changes, stamp);
   const moved = await run(['update-ref', '-m', 'notes sync', 'HEAD', target].concat(ours ? [ours] : []), ctx.dir);
   if (!moved.ok) return { ok: false, error: moved.error || 'could not move to the new version' };
   const reset = await run(['read-tree', target], ctx.dir, 120000);

@@ -277,7 +277,7 @@ export function createLibraryDialog({ api, flushSave, updateSettings, openGithub
     const after = await api.git.status();
     renderStatus(after);
     if (el.libraryDialog.open) await loadVersions();
-    const problem = (H.isLinkedNotice(after.lastError) ? null : H.gitErrorText(after.lastError)) || (synced.ok ? null : H.gitErrorText(synced.error || synced.skipped || 'sync failed'));
+    const problem = (H.isHistoryNotice(after.lastError) ? null : H.gitErrorText(after.lastError)) || (synced.ok ? null : H.gitErrorText(synced.error || synced.skipped || 'sync failed'));
     if (!problem) toast('Synced with ' + remoteName(after.remote));
     else toast(problem.text, problemAction(after, problem.details));
   }
@@ -295,7 +295,7 @@ export function createLibraryDialog({ api, flushSave, updateSettings, openGithub
     renderStatus(after);
     if (el.libraryDialog.open) await loadVersions();
     if (!r.ok && r.skipped === 'disabled') { toast('History is off.'); return; }
-    const problem = (H.isLinkedNotice(after.lastError) ? null : H.gitErrorText(after.lastError)) || (r.ok ? null : H.gitErrorText(r.error || 'commit failed'));
+    const problem = (H.isHistoryNotice(after.lastError) ? null : H.gitErrorText(after.lastError)) || (r.ok ? null : H.gitErrorText(r.error || 'commit failed'));
     if (problem) { toast(problem.text, problemAction(after, problem.details)); return; }
     toast(r.ok && r.nothingToCommit ? 'Nothing new to save. The last version has every change.' : 'Saved a version');
   });

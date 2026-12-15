@@ -726,7 +726,9 @@ const GIT_ERRORS: [RegExp, string][] = [
   [/^Files outside the notes folder were not saved to history/, 'Some files outside the notes folder were not saved to history.'],
 ];
 
-const isLinkedNotice = (raw: string | null) => !!raw && raw.startsWith('Files outside the notes folder were not saved to history');
+const LINKED_NOTICE = 'Files outside the notes folder were not saved to history: ';
+const SKIPPED_NOTICE = 'Some files were not synced: ';
+const isHistoryNotice = (raw: string | null) => !!raw && (raw.startsWith(LINKED_NOTICE) || raw.startsWith(SKIPPED_NOTICE));
 
 function gitErrorText(raw: string | null) {
   if (!raw) return null;
@@ -747,7 +749,7 @@ const msSince = (start: number) => tenths(performance.now() - start);
 export type { FrontMatterBlock };
 export {
   splitFrontMatter, readFrontMatter, frontMatterText, YAML_KEY_LINE,
-  isObjectLike, isRecord, GITHUB_CANCELLED, validRepoName, repoNameProblem, isGitHubHttps, githubButtonLabel, accountSentence, isAuthFailure, stringItems, tenths, traceClock, msSince, isRecycleBinPath, isWindowsBinPath, isLinkedFile, isOpenableLink, gitErrorText, isLinkedNotice,
+  isObjectLike, isRecord, GITHUB_CANCELLED, validRepoName, repoNameProblem, isGitHubHttps, githubButtonLabel, accountSentence, isAuthFailure, stringItems, tenths, traceClock, msSince, isRecycleBinPath, isWindowsBinPath, isLinkedFile, isOpenableLink, gitErrorText, isHistoryNotice, LINKED_NOTICE, SKIPPED_NOTICE,
   fuzzyScore,
   splitAtHeadings, headingTitle, extOf, fileNameOf, isViewerOnlyFile, isPlainTextFile, isNonMarkdownFile, isTexFile, isTableFile, isHtmlPageFile, isWebLinkFile, isPageFile, hasOwnView, webLinkTarget, webLinkFileText, isLoopbackHost, loopbackUrl, webAddressFrom, localPageAddress, webLinkName, WEB_LINK_EXT, NOTE_FILE_EXT, isOoxmlWordFile, holdsNoText, sharesAsMarkdown, TEXTED_KINDS, imageBaseFor, fileStamp,
   MAX_TEXT_BYTES, WORD_EXT, OOXML_EXT, WORD_TO_DOCX_EXT, IMAGE_EXT, IMAGE_MIME, SHEET_EXT, SHEET_TO_XLSX_EXT, CRAFT_OF, ZIP_DOC_EXT,

@@ -18,8 +18,8 @@ test('gitBinary prefers the git that comes with Notes and sets up its environmen
   assert.equal(git.file, win ? path.join(dugiteGit, 'cmd', 'git.exe') : path.join(dugiteGit, 'bin', 'git'));
   assert.ok(fs.statSync(git.file).isFile());
   assert.ok(fs.statSync(git.env.GIT_EXEC_PATH).isDirectory(), 'GIT_EXEC_PATH points at the bundled git-core');
-  if (win) assert.ok(git.env.PATH.startsWith(dugiteGit), 'the bundled bin folders lead PATH');
-  else assert.equal(git.env.PATH, 'C:\\somewhere', 'outside Windows the bundled git needs nothing on PATH');
+  assert.ok(git.env.PATH.startsWith(dugiteGit), 'the bundled bin folders lead PATH, so git-lfs finds this git and not another');
+  assert.ok(git.env.PATH.split(path.delimiter).includes(path.dirname(git.file)), 'the folder of the git Notes runs is on PATH');
   assert.ok(git.env.PATH.endsWith('C:\\somewhere'), 'the caller PATH stays after them');
   assert.equal(git.env.HOME, 'h');
   assert.deepEqual(processEnv, { PATH: 'C:\\somewhere', HOME: 'h' }, 'the given environment is not changed');
