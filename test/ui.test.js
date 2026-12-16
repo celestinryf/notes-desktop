@@ -1752,6 +1752,18 @@ test('locking: a password locks the note, the file holds no plaintext, wrong pas
   await page.fill('#lockScreenPassword', lockPassword);
   await page.keyboard.press('Enter');
   await waitForDom(() => document.getElementById('lockScreen').classList.contains('hidden'));
+  await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; global.__hideListeners = w.listeners('hide'); w.removeAllListeners('hide'); });
+  try {
+    await page.evaluate(() => window.notesApi.app.hide());
+    await waitFor('hidden without a hide event, as macOS does for a window off screen', () => app.evaluate(({ BrowserWindow }) => !BrowserWindow.getAllWindows()[0].isVisible()));
+    await waitForDom(() => !document.getElementById('lockScreen').classList.contains('hidden'));
+  } finally {
+    await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; for (const l of global.__hideListeners) w.on('hide', l); w.showInactive(); });
+  }
+  await page.waitForSelector('#lockScreen:not(.hidden)', { timeout: 8000 });
+  await page.fill('#lockScreenPassword', lockPassword);
+  await page.keyboard.press('Enter');
+  await waitForDom(() => document.getElementById('lockScreen').classList.contains('hidden'));
   await clickTool('#lockBtn');
   await page.waitForSelector('#lockMenu:not(.hidden)');
   await page.click('#lockMenu [data-action="remove"]');

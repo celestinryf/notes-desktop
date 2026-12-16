@@ -557,13 +557,6 @@ function main() {
     return win && !win.isDestroyed() ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options);
   }
 
-  /**
-   * Hides the main window and relocks unlocked notes.
-   *
-   * The relock is started here as well as from the window's 'hide' event, because on macOS
-   * Electron fires 'hide' from occlusion changes: a window already off screen (another Space,
-   * behind a full-screen app) never fires it, and its notes would stay unlocked.
-   */
   function hideWindow() {
     if (win && !win.isDestroyed() && win.isVisible()) win.hide();
     writeRuntime();
