@@ -439,8 +439,8 @@ test('escapeMathOpeners on a long run of dollars grows in step with its length, 
     M.escapeMathOpeners(small, atomEnd);
     M.escapeMathOpeners(large, atomEnd);
     const ratios = Array.from({ length: 9 }, () => millisecondsOf(large, atomEnd) / millisecondsOf(small, atomEnd));
-    const lowest = Math.min(...ratios);
-    assert.ok(lowest < 64, 'sixteen times the dollars took at least ' + lowest.toFixed(1) + ' times as long in every one of ' + ratios.length + ' paired runs');
+    const median = ratios.slice().sort((x, y) => x - y)[Math.floor(ratios.length / 2)];
+    assert.ok(median < 64, 'sixteen times the dollars took ' + median.toFixed(1) + ' times as long, the median of ' + ratios.length + ' paired runs');
     assert.equal(M.hasMath(M.escapeMathOpeners(large, atomEnd)), false);
   }
 });
