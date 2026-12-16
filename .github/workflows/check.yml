@@ -13,6 +13,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ui: ${{ steps.diff.outputs.ui }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        name: Did this change touch the UI
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: node scripts/ui-changed.js "$BASE" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
   check:
     strategy:
       fail-fast: false
@@ -48,6 +63,7 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then for p in $(pgrep -f "[n]ode"); do echo "== sample $p"; sample "$p" 3 2>/dev/null | sed -n "/^Call graph:/,/^Total number in stack/p"; done; fi
 
   ui:
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -55,32 +71,41 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
+      - name: No UI files changed, so the UI checks are skipped
+        if: needs.changes.outputs.ui != 'true'
+        run: echo "Only non-UI files changed (see the changes job)."
       - uses: actions/checkout@v7
+        if: needs.changes.outputs.ui == 'true'
       - uses: pnpm/action-setup@v6
+        if: needs.changes.outputs.ui == 'true'
       - uses: actions/setup-node@v7
+        if: needs.changes.outputs.ui == 'true'
         with:
           node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+        if: needs.changes.outputs.ui == 'true'
       - name: UI suite
+        if: needs.changes.outputs.ui == 'true'
         shell: bash
         run: NODE_OPTIONS="--test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination=$RUNNER_TEMP/ui.tap" pnpm test:ui 2>&1 | tee "$RUNNER_TEMP/ui.txt"
         timeout-minutes: 30
       - name: Real keystrokes reach Notes, not the app menu
+        if: needs.changes.outputs.ui == 'true'
         run: pnpm test:keys
         timeout-minutes: 10
       - name: Dictate starts the dictation built into macOS
-        if: runner.os == 'macOS'
+        if: needs.changes.outputs.ui == 'true' && runner.os == 'macOS'
         run: |
           mkdir -p "$RUNNER_TEMP/dictation"
           DICTATION_SHOTS="$RUNNER_TEMP/dictation" pnpm test:dictation
         timeout-minutes: 5
       - name: A trashed file note goes to the macOS Trash
-        if: runner.os == 'macOS'
+        if: needs.changes.outputs.ui == 'true' && runner.os == 'macOS'
         run: pnpm test:trash
         timeout-minutes: 5
       - uses: actions/upload-artifact@v7
-        if: always() && runner.os == 'macOS'
+        if: always() && needs.changes.outputs.ui == 'true' && runner.os == 'macOS'
         with:
           name: mac-dictation
           path: ${{ runner.temp }}/dictation
@@ -94,7 +119,8 @@ jobs:
             ${{ runner.temp }}/ui.tap
 
   mac-shots:
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.ui == 'true'
     runs-on: macos-26
     timeout-minutes: 20
     env:
