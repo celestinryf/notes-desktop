@@ -271,10 +271,17 @@ function parseLibrary(text: string): { library: Record<string, unknown>; error: 
   return isRecord(raw) ? { library: raw, error: null } : { library: null, error: new Error('notes.json holds no notes library') };
 }
 
+function removeIfPresent(file: string) {
+  try { fs.rmSync(file, { force: true }); return true; } catch (_) { return false; }
+}
+
 function copyAside(from: string, to: string) {
   for (let n = 0; n < 100; n++) {
-    try { retryWhileBusy(() => fs.copyFileSync(from, n ? to + '-' + n : to, fs.constants.COPYFILE_EXCL)); return true; } catch (err) {
-      if (err.code !== 'EEXIST') return false;
+    const target = n ? to + '-' + n : to;
+    try { retryWhileBusy(() => fs.copyFileSync(from, target, fs.constants.COPYFILE_EXCL)); return true; } catch (err) {
+      if (err.code === 'EEXIST') continue;
+      removeIfPresent(target);
+      return false;
     }
   }
   return false;

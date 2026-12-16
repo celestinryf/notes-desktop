@@ -389,6 +389,28 @@ test('an unreadable newest backup does not stop recovery from the next one', () 
   assert.ok(recovered.get(kept.id));
 });
 
+test('a copy aside that fails part way leaves no partial file and keeps the earlier copies', () => {
+  const dir = tmpDir();
+  const at = Date.UTC(2026, 11, 15);
+  const earlier = path.join(dir, 'notes.json.corrupt-' + at);
+  fs.writeFileSync(earlier, '{earlier damage', 'utf8');
+  fs.writeFileSync(path.join(dir, 'notes.json'), '{later damage', 'utf8');
+  const realCopy = fs.copyFileSync;
+  fs.copyFileSync = (from, to, mode) => {
+    if (!String(to).includes('.corrupt-')) return realCopy(from, to, mode);
+    if (fs.existsSync(to)) throw Object.assign(new Error('EEXIST: file already exists'), { code: 'EEXIST' });
+    fs.writeFileSync(to, '{la');
+    throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+  };
+  let s;
+  try { s = new Store(dir, { now: () => at }).load(); } finally { fs.copyFileSync = realCopy; }
+  assert.equal(s.damagedNotKept, true);
+  assert.equal(s.saveBlocked, true);
+  assert.deepEqual(damagedCopies(dir), [path.basename(earlier)], 'the partial copy is gone and the earlier one stays');
+  assert.equal(fs.readFileSync(earlier, 'utf8'), '{earlier damage');
+  assert.equal(fs.readFileSync(path.join(dir, 'notes.json'), 'utf8'), '{later damage');
+});
+
 test('a damaged copy never overwrites an earlier damaged copy with the same time', () => {
   const dir = tmpDir();
   const at = Date.UTC(2026, 11, 15);
