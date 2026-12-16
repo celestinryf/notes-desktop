@@ -329,7 +329,7 @@ test('a connection that never finishes its line is closed after the idle time', 
     const text = await rawExchange(endpoint.port, '{"token":', { end: false });
     assert.equal(text, '');
     assert.ok(Date.now() - started < 3000);
-  }, { idleMs: 200 });
+  }, { requestMs: 200 });
 });
 
 test('the server answers many requests at once, each on its own connection', async () => {
@@ -361,5 +361,103 @@ test('through a real store: keeping a note out of history, finding it again, and
     assert.equal((await sendRequest(endpoint, 'notes.find', { query: 'media' })).result.notes[0].keepOutOfHistory, true);
     await sendRequest(endpoint, 'history.keepOut', { id: kept.id, on: false });
     assert.equal(store.get(kept.id).keepOutOfHistory, false);
+  });
+});
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test('a request whose multi-byte character is split across two TCP packets is read intact', async () => {
+  const host = fakeHost([row('1', 'Café 😀 notes')]);
+  await withServer(host, async ({ endpoint }) => {
+    const bytes = Buffer.from(JSON.stringify({ token: endpoint.token, command: 'history.keepOut', args: { title: 'Café 😀 notes', on: true } }) + '\n');
+    const cut = bytes.indexOf(Buffer.from('😀')) + 2;
+    const text = await new Promise((resolve) => {
+      const socket = net.connect({ host: '127.0.0.1', port: endpoint.port });
+      let received = '';
+      socket.on('data', (d) => { received += d; });
+      socket.on('close', () => resolve(received));
+      socket.write(bytes.subarray(0, cut), async () => { await pause(60); socket.write(bytes.subarray(cut)); });
+    });
+    assert.equal(JSON.parse(text).ok, true);
+    assert.deepEqual(host.calls.keepOut, [['1', true]]);
+  });
+});
+
+test('a reply whose multi-byte character is split across two TCP packets is read intact by the client', async () => {
+  const reply = Buffer.from(JSON.stringify({ ok: true, result: { title: 'Café 😀 notes' } }) + '\n');
+  const cut = reply.indexOf(Buffer.from('😀')) + 1;
+  const server = net.createServer((socket) => socket.once('data', () => {
+    socket.write(reply.subarray(0, cut), async () => { await pause(60); socket.end(reply.subarray(cut)); });
+  }));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const answer = await sendRequest({ port: server.address().port, token: 't' }, 'ping', {});
+    assert.deepEqual(answer, { ok: true, result: { title: 'Café 😀 notes' } });
+  } finally {
+    server.close();
+  }
+});
+
+test('an oversize request is dropped even when it ends with a newline in the same packet', async () => {
+  const host = fakeHost([]);
+  await withServer(host, async ({ endpoint }) => {
+    const text = await rawExchange(endpoint.port, 'x'.repeat(MAX_LINE_BYTES + 10) + '\n');
+    assert.equal(text, '');
+    const exact = await rawExchange(endpoint.port, JSON.stringify({ token: endpoint.token, command: 'ping', args: { pad: 'y'.repeat(1000) } }) + '\n');
+    assert.equal(JSON.parse(exact).ok, true);
+  });
+});
+
+test('a sender that drips one byte at a time is cut off by the request deadline, not kept alive by each byte', async () => {
+  await withServer(fakeHost([]), async ({ endpoint }) => {
+    const started = Date.now();
+    const closedAt = await new Promise((resolve) => {
+      const socket = net.connect({ host: '127.0.0.1', port: endpoint.port });
+      const drip = setInterval(() => { try { socket.write('{'); } catch (_) { return; } }, 40);
+      socket.on('close', () => { clearInterval(drip); resolve(Date.now() - started); });
+      socket.on('error', () => {});
+    });
+    assert.ok(closedAt < 1500, 'closed after ' + closedAt + ' ms');
+  }, { requestMs: 250 });
+});
+
+test('a slow command is not cut off by the request deadline, and gets its answer', async () => {
+  const host = fakeHost([]);
+  host.update = async () => { await pause(400); return { ok: true, error: null }; };
+  await withServer(host, async ({ endpoint }) => {
+    const reply = await sendRequest(endpoint, 'app.update', {});
+    assert.deepEqual(reply, { ok: true, result: { restarting: true } });
+  }, { requestMs: 100, commandMs: 5000 });
+});
+
+test('a command that never finishes is answered with a timeout error once the command deadline passes', async () => {
+  const host = fakeHost([]);
+  host.update = () => new Promise(() => {});
+  await withServer(host, async ({ endpoint }) => {
+    const reply = await sendRequest(endpoint, 'app.update', {});
+    assert.deepEqual(reply, { ok: false, error: 'The command took too long.' });
+    assert.equal((await sendRequest(endpoint, 'ping', {})).ok, true);
+  }, { commandMs: 200 });
+});
+
+test('a stale temporary control file from an earlier run does not stop the server from starting', async () => {
+  const dataDir = tmpDir('notes-control-');
+  fs.writeFileSync(path.join(dataDir, CONTROL_FILE + '.' + process.pid + '.tmp'), 'left behind');
+  const server = await startControl({ dataDir, host: fakeHost([]) });
+  try {
+    assert.deepEqual(readEndpoint(dataDir), { port: server.port, token: server.token });
+    assert.deepEqual(fs.readdirSync(dataDir), [CONTROL_FILE]);
+  } finally {
+    await server.close();
+  }
+});
+
+test('an HTTP request that carries the real token is still refused, because the request line is not JSON', async () => {
+  const host = fakeHost([]);
+  await withServer(host, async ({ endpoint }) => {
+    const body = JSON.stringify({ token: endpoint.token, command: 'history.remote.set', args: { url: 'https://github.com/a/b' } });
+    const text = await rawExchange(endpoint.port, 'POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ' + body.length + '\r\n\r\n' + body + '\n');
+    assert.equal(JSON.parse(text).ok, false);
+    assert.deepEqual(host.calls.remote, []);
   });
 });

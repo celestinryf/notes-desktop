@@ -664,12 +664,27 @@ function main() {
 
   const windowIsShown = () => !!win && !win.isDestroyed() && win.isVisible();
   let control: ControlServer | null = null;
+  let leavingForControl = false;
+  function tellUser(text: string) {
+    if (win && !win.isDestroyed() && win.isVisible()) { win.webContents.send('app:notice', text); return; }
+    if (process.env.NOTES_APP_DRY_NOTIFY === '1' || !Notification.isSupported()) return;
+    new Notification({ title: 'Notes', body: text, icon: iconImage() }).show();
+  }
   const controlHost: ControlHost = {
     status: () => ({ version: app.getVersion(), notes: store.notes.length, historyEnabled: store.settings.gitEnabled, historyRemote: store.settings.gitRemote }),
     notes: () => store.notes.map((n) => ({ id: n.id, title: H.deriveTitle(n), path: n.filePath, kind: n.fileKind, trashed: n.trashedAt !== null, keepOutOfHistory: n.keepOutOfHistory })),
     setKeepOut: (id, on) => { store.setKeepOutOfHistory(id, on); fanReloaded({ reason: 'control', id }); },
-    update: () => applyUpdate({ visible: windowIsShown() }),
+    update: async () => {
+      if (leavingForControl) return { ok: false, error: 'Notes is already restarting.' };
+      leavingForControl = true;
+      await refreshAnyUpdate();
+      const result = await applyUpdate({ visible: windowIsShown() });
+      if (!result.ok) leavingForControl = false;
+      return result;
+    },
     restart: () => {
+      if (leavingForControl) return;
+      leavingForControl = true;
       app.relaunch({ args: (app.isPackaged ? [] : [APP_ROOT]).concat(windowIsShown() ? [] : ['--hidden']) });
       setTimeout(() => { quitting = true; app.quit(); }, RESTART_REPLY_GRACE_MS);
     },
@@ -679,7 +694,7 @@ function main() {
       store.setSettings({ gitRemote: url });
       await applySettingsEffects(before);
       broadcastSettings();
-      if (win && !win.isDestroyed()) win.webContents.send('app:notice', url ? 'An agent set the history remote to ' + url : 'An agent cleared the history remote.');
+      tellUser(url ? 'An agent set the history remote to ' + url : 'An agent cleared the history remote.');
     },
   };
 
@@ -1996,6 +2011,6 @@ function main() {
       setInterval(() => { checkForUpdate('when-behind').catch(() => {}); }, UPDATE_EVERY_MS);
     }
     live.restore().catch((err) => console.error('[live] restore failed', err));
-    if (process.env.NOTES_APP_NO_CONTROL !== '1') startControl({ dataDir: DATA_DIR, host: controlHost, version: app.getVersion() }).then((started) => { control = started; }, (err) => console.error('[control] start failed', err));
+    if (process.env.NOTES_APP_NO_CONTROL !== '1') startControl({ dataDir: DATA_DIR, host: controlHost, version: app.getVersion() }).then((started) => { control = started; if (quitting) started.close(); }, (err) => console.error('[control] start failed', err));
   });
 }

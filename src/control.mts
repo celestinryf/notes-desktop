@@ -5,7 +5,8 @@ import path from 'node:path';
 import { CONTROL_FILE, MAX_LINE_BYTES, errorMessage } from './control-client.mts';
 import { isRecord, validRepoName } from './shared/helpers.mts';
 
-const IDLE_TIMEOUT_MS = 5000;
+const REQUEST_TIMEOUT_MS = 5000;
+const COMMAND_TIMEOUT_MS = 50000;
 const DEFAULT_FIND_LIMIT = 50;
 const MAX_FIND_LIMIT = 200;
 const MAX_CANDIDATES = 10;
@@ -139,19 +140,31 @@ async function handleLine(line: string, token: string, host: ControlHost): Promi
   try { return await COMMANDS[name].run(args, host); } catch (err) { return fail(errorMessage(err)); }
 }
 
-function serveConnection(socket: net.Socket, token: string, host: ControlHost, idleMs: number) {
+type Limits = { requestMs: number, commandMs: number };
+
+function answerWithin(work: Promise<Reply>, ms: number): Promise<Reply> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<Reply>((resolve) => { timer = setTimeout(() => resolve(fail('The command took too long.')), ms); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+function serveConnection(socket: net.Socket, token: string, host: ControlHost, limits: Limits) {
   let received = '';
   let handled = false;
-  socket.setTimeout(idleMs, () => socket.destroy());
+  const requestDeadline = setTimeout(() => socket.destroy(), limits.requestMs);
+  socket.setEncoding('utf8');
+  socket.on('close', () => clearTimeout(requestDeadline));
   socket.on('error', () => socket.destroy());
   socket.on('data', (chunk) => {
     if (handled) return;
-    received += chunk.toString('utf8');
-    if (Buffer.byteLength(received) > MAX_LINE_BYTES && received.indexOf('\n') === -1) { socket.destroy(); return; }
+    received += String(chunk);
     const end = received.indexOf('\n');
+    const line = end === -1 ? received : received.slice(0, end);
+    if (Buffer.byteLength(line) > MAX_LINE_BYTES) { socket.destroy(); return; }
     if (end === -1) return;
     handled = true;
-    handleLine(received.slice(0, end), token, host).then((reply) => { socket.end(JSON.stringify(reply) + '\n'); }, () => socket.destroy());
+    clearTimeout(requestDeadline);
+    answerWithin(handleLine(line, token, host), limits.commandMs).then((reply) => { socket.end(JSON.stringify(reply) + '\n'); }, () => socket.destroy());
   });
 }
 
@@ -166,13 +179,13 @@ function ownsControlFile(file: string, token: string) {
 
 type ControlServer = { port: number, token: string, close: () => Promise<void> };
 
-async function startControl(options: { dataDir: string, host: ControlHost, token?: string, version?: string, idleMs?: number }): Promise<ControlServer> {
+async function startControl(options: { dataDir: string, host: ControlHost, token?: string, version?: string, requestMs?: number, commandMs?: number }): Promise<ControlServer> {
   const token = options.token || crypto.randomBytes(32).toString('hex');
   const open = new Set<net.Socket>();
   const server = net.createServer((socket) => {
     open.add(socket);
     socket.on('close', () => open.delete(socket));
-    serveConnection(socket, token, options.host, options.idleMs || IDLE_TIMEOUT_MS);
+    serveConnection(socket, token, options.host, { requestMs: options.requestMs || REQUEST_TIMEOUT_MS, commandMs: options.commandMs || COMMAND_TIMEOUT_MS });
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -183,7 +196,8 @@ async function startControl(options: { dataDir: string, host: ControlHost, token
   const file = path.join(options.dataDir, CONTROL_FILE);
   const pending = file + '.' + process.pid + '.tmp';
   fs.mkdirSync(options.dataDir, { recursive: true });
-  fs.writeFileSync(pending, JSON.stringify({ port: address.port, token, pid: process.pid, version: options.version || '' }), { mode: 0o600 });
+  fs.rmSync(pending, { force: true });
+  fs.writeFileSync(pending, JSON.stringify({ port: address.port, token, pid: process.pid, version: options.version || '' }), { mode: 0o600, flag: 'wx' });
   fs.renameSync(pending, file);
   const close = () => new Promise<void>((resolve) => {
     if (ownsControlFile(file, token)) fs.rmSync(file, { force: true });

@@ -6,7 +6,7 @@ import { isRecord } from './shared/helpers.mts';
 
 const CONTROL_FILE = 'control.json';
 const MAX_LINE_BYTES = 64 * 1024;
-const REQUEST_TIMEOUT_MS = 15000;
+const REQUEST_TIMEOUT_MS = 60000;
 
 type ControlEndpoint = { port: number, token: string };
 type ControlReply = { ok: true, result: unknown } | { ok: false, error: string, candidates?: unknown[] };
@@ -49,8 +49,9 @@ function sendRequest(endpoint: ControlEndpoint, command: string, args: Record<st
     const finish = (fn: () => void) => { if (settled) return; settled = true; socket.destroy(); fn(); };
     socket.setTimeout(timeoutMs, () => finish(() => reject(new Error('Notes did not answer in time.'))));
     socket.on('connect', () => socket.write(JSON.stringify({ token: endpoint.token, command, args }) + '\n'));
+    socket.setEncoding('utf8');
     socket.on('data', (chunk) => {
-      received += chunk.toString('utf8');
+      received += String(chunk);
       if (received.length > MAX_LINE_BYTES * 16) finish(() => reject(new Error('Notes sent too much data.')));
       const end = received.indexOf('\n');
       if (end !== -1) finish(() => { try { resolve(parseReply(received.slice(0, end))); } catch (err) { reject(err); } });
