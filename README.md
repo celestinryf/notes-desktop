@@ -13,6 +13,7 @@ A notes app for Windows that opens from anywhere with **Ctrl+Alt+N**. It keeps y
 - [Companion tools](#companion-tools)
 - [Vaults and git sync](#vaults-and-git-sync)
 - [Claude Code panel](#claude-code-panel)
+- [Control from scripts and agents](#control-from-scripts-and-agents)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Where your data lives](#where-your-data-lives)
 - [Development](#development)
@@ -156,6 +157,32 @@ Ctrl+Shift+A opens a panel that runs [Claude Code](https://github.com/anthropics
 - **What it needs:** the `claude` command on your PATH, signed in with a Claude account. Notes refuses to run it when it is set up to bill API credits.
 
 Settings › Agent files › **Add my agent files** links your coding agents' files (such as `CLAUDE.md`, `AGENTS.md`, and Claude Code's commands, output styles and memory) into an "Agent files" folder, where editing a note edits the real file.
+
+## Control from scripts and agents
+
+A running Notes listens for commands from programs on the same computer, so a script or an AI agent can do what would otherwise take clicks in Settings. Run them with `pnpm ctl <command> ...` (or `node scripts/notes-ctl.js`) from a clone of this repository; each answer is JSON on stdout.
+
+```
+pnpm ctl commands
+pnpm ctl notes.find --query "media server"
+pnpm ctl history.keepOut --title "Media Server - Reference" --on true
+pnpm ctl history.remote.set --url https://github.com/<you>/notes-backup
+```
+
+| Command | What it does |
+|---|---|
+| `commands` | Lists every command with its arguments. Start here. |
+| `ping`, `status` | Checks Notes is listening; version, number of notes and the history settings. |
+| `notes.find` | Finds notes by title or file path and returns ids, titles and paths, never note text. |
+| `history.keepOut` | Keeps one note out of the version history, or puts it back, chosen by `id`, `path` or `title`. A title that matches several notes is refused with the candidates listed. Past versions are not rewritten. |
+| `app.update`, `app.restart` | `app.update` updates Notes to the newest version when it is behind, the same update as in Settings, and restarts it. `app.restart` quits Notes the normal way, saving everything first, and starts it again with the code on disk. Both answer before Notes quits. |
+| `history.remote.get`, `history.remote.set` | Reads or sets the git remote the history is pushed to. Only `https://github.com/<owner>/<repo>` is accepted, and an empty `--url` clears it. Notes shows a notice in its window when this changes. |
+
+The exit code says what happened: 0 answered, 1 refused by Notes (the reason is on stderr), 2 bad arguments, 3 Notes is not running or cannot be reached.
+
+How it is kept safe: Notes listens only on `127.0.0.1`, on a port it picks at start, and every request must carry a random token that Notes writes to `control.json` in its data folder (`%APPDATA%\notes-app`, or the folder in `NOTES_APP_DATA_DIR`), which only your account can read. Only the commands in the table exist; there is no command that reads note text or runs anything. Set `NOTES_APP_NO_CONTROL=1` to turn the channel off. Anything that can read your data folder can also edit your notes directly, so this adds no access that a program running as you did not already have.
+
+New agent-facing actions go into the `COMMANDS` table in `src/control.mts`, each with a description and its arguments, and into `test/unit/control.test.js`.
 
 ## Keyboard shortcuts
 

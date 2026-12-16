@@ -1,0 +1,197 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { CONTROL_FILE, MAX_LINE_BYTES, errorMessage } from './control-client.mts';
+import { isRecord, validRepoName } from './shared/helpers.mts';
+
+const IDLE_TIMEOUT_MS = 5000;
+const DEFAULT_FIND_LIMIT = 50;
+const MAX_FIND_LIMIT = 200;
+const MAX_CANDIDATES = 10;
+const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+
+type NoteRow = { id: string, title: string, path: string | null, kind: string | null, trashed: boolean, keepOutOfHistory: boolean };
+type ControlHost = {
+  status: () => Record<string, unknown>,
+  notes: () => NoteRow[],
+  setKeepOut: (id: string, on: boolean) => void,
+  getRemote: () => string,
+  setRemote: (url: string) => Promise<void>,
+  update: () => Promise<{ ok: boolean, error: string | null }>,
+  restart: () => void,
+};
+type Candidate = { id: string, title: string, path: string | null };
+type Failure = { ok: false, error: string, candidates?: Candidate[] };
+type Reply = { ok: true, result: unknown } | Failure;
+type Command = (args: Record<string, unknown>, host: ControlHost) => Reply | Promise<Reply>;
+
+const fail = (error: string, candidates?: Candidate[]): Failure => (candidates ? { ok: false, error, candidates } : { ok: false, error });
+const done = (result: unknown): Reply => ({ ok: true, result });
+
+function parseHistoryRemote(input: string): string | null {
+  const text = input.trim();
+  if (text === '') return '';
+  const match = /^https:\/\/github\.com\/([^/?#@:\s]+)\/([^/?#@:\s]+?)(?:\.git)?\/?$/.exec(text);
+  if (!match) return null;
+  const [, owner, repo] = match;
+  if (!GITHUB_OWNER.test(owner) || !validRepoName(repo)) return null;
+  return 'https://github.com/' + owner + '/' + repo + '.git';
+}
+
+const sameText = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+const comparablePath = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+const candidateOf = (n: NoteRow): Candidate => ({ id: n.id, title: n.title, path: n.path });
+
+function findNotes(args: Record<string, unknown>, host: ControlHost): Reply {
+  const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+  const limit = Number.isInteger(args.limit) ? Math.min(MAX_FIND_LIMIT, Math.max(1, Number(args.limit))) : DEFAULT_FIND_LIMIT;
+  const includeTrashed = args.includeTrashed === true;
+  const matches = host.notes().filter((n) => (includeTrashed || !n.trashed) && (query === '' || n.title.toLowerCase().includes(query) || (n.path !== null && comparablePath(n.path).includes(comparablePath(query)))));
+  return done({ total: matches.length, notes: matches.slice(0, limit) });
+}
+
+function resolveOne(args: Record<string, unknown>, host: ControlHost): { note: NoteRow } | Failure {
+  const rows = host.notes();
+  const givenId = typeof args.id === 'string' ? args.id : '';
+  const givenPath = typeof args.path === 'string' ? args.path : '';
+  const givenTitle = typeof args.title === 'string' ? args.title : '';
+  const given = [givenId, givenPath, givenTitle].filter((v) => v !== '').length;
+  if (given !== 1) return fail('Give exactly one of id, path or title.');
+  const matches = givenId ? rows.filter((n) => n.id === givenId) : givenPath ? rows.filter((n) => n.path !== null && comparablePath(n.path) === comparablePath(givenPath)) : rows.filter((n) => !n.trashed && sameText(n.title, givenTitle));
+  if (matches.length === 0) return fail('No note matches.');
+  if (matches.length > 1) return fail(matches.length + ' notes match; use an id.', matches.slice(0, MAX_CANDIDATES).map(candidateOf));
+  return { note: matches[0] };
+}
+
+const COMMANDS: Record<string, { description: string, args: string, run: Command }> = {
+  commands: {
+    description: 'List every command with what it does and the arguments it takes.',
+    args: '{}',
+    run: () => done(Object.entries(COMMANDS).map(([name, { description, args }]) => ({ name, description, args }))),
+  },
+  ping: { description: 'Check that Notes is listening.', args: '{}', run: () => done('pong') },
+  status: { description: 'Version, number of notes, and the history settings.', args: '{}', run: (_args, host) => done(host.status()) },
+  'notes.find': {
+    description: 'Find notes by title or file path. Returns ids, titles and paths, never note text.',
+    args: '{ query?: string, limit?: number (1-200, default 50), includeTrashed?: boolean }',
+    run: (args, host) => findNotes(args, host),
+  },
+  'history.keepOut': {
+    description: 'Keep one note out of the version history (on: true) or put it back in (on: false). Past versions are not rewritten.',
+    args: '{ on: boolean, id?: string, path?: string, title?: string } (exactly one of id, path, title)',
+    run: (args, host) => {
+      if (typeof args.on !== 'boolean') return fail('Give on: true or on: false.');
+      const found = resolveOne(args, host);
+      if ('ok' in found) return found;
+      host.setKeepOut(found.note.id, args.on);
+      return done({ id: found.note.id, title: found.note.title, keepOutOfHistory: args.on });
+    },
+  },
+  'app.update': {
+    description: 'Update Notes to the newest version when it is behind (the same update as in Settings), then restart it. Answers before Notes quits; says why when there is nothing to update.',
+    args: '{}',
+    run: async (_args, host) => {
+      const update = await host.update();
+      return update.ok ? done({ restarting: true }) : fail(update.error || 'Notes could not update.');
+    },
+  },
+  'app.restart': {
+    description: 'Quit Notes the normal way, saving everything first, and start it again with the code on disk. Answers before Notes quits.',
+    args: '{}',
+    run: (_args, host) => {
+      host.restart();
+      return done({ restarting: true });
+    },
+  },
+  'history.remote.get': { description: 'The git remote the version history is pushed to.', args: '{}', run: (_args, host) => done({ remote: host.getRemote() }) },
+  'history.remote.set': {
+    description: 'Set the git remote the version history is pushed to. Only https://github.com/<owner>/<repo> is accepted; an empty string clears it. Notes shows a notice in the window.',
+    args: '{ url: string }',
+    run: async (args, host) => {
+      if (typeof args.url !== 'string') return fail('Give url: an https://github.com/<owner>/<repo> address, or an empty string to clear it.');
+      const remote = parseHistoryRemote(args.url);
+      if (remote === null) return fail('The history remote must be https://github.com/<owner>/<repo>, or an empty string to clear it.');
+      await host.setRemote(remote);
+      return done({ remote });
+    },
+  },
+};
+
+const COMMAND_NAMES = Object.keys(COMMANDS);
+
+function sameToken(given: unknown, expected: string) {
+  if (typeof given !== 'string') return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+async function handleLine(line: string, token: string, host: ControlHost): Promise<Reply> {
+  let request: unknown;
+  try { request = JSON.parse(line); } catch (_) { return fail('The request is not JSON.'); }
+  if (!isRecord(request)) return fail('The request must be a JSON object.');
+  if (!sameToken(request.token, token)) return fail('The token is wrong.');
+  const name = typeof request.command === 'string' ? request.command : '';
+  if (!Object.hasOwn(COMMANDS, name)) return fail('Unknown command "' + name + '". Commands: ' + COMMAND_NAMES.join(', ') + '.');
+  const args = request.args === undefined ? {} : request.args;
+  if (!isRecord(args)) return fail('args must be a JSON object.');
+  try { return await COMMANDS[name].run(args, host); } catch (err) { return fail(errorMessage(err)); }
+}
+
+function serveConnection(socket: net.Socket, token: string, host: ControlHost, idleMs: number) {
+  let received = '';
+  let handled = false;
+  socket.setTimeout(idleMs, () => socket.destroy());
+  socket.on('error', () => socket.destroy());
+  socket.on('data', (chunk) => {
+    if (handled) return;
+    received += chunk.toString('utf8');
+    if (Buffer.byteLength(received) > MAX_LINE_BYTES && received.indexOf('\n') === -1) { socket.destroy(); return; }
+    const end = received.indexOf('\n');
+    if (end === -1) return;
+    handled = true;
+    handleLine(received.slice(0, end), token, host).then((reply) => { socket.end(JSON.stringify(reply) + '\n'); }, () => socket.destroy());
+  });
+}
+
+function ownsControlFile(file: string, token: string) {
+  try {
+    const current: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return isRecord(current) && current.token === token;
+  } catch (_) {
+    return false;
+  }
+}
+
+type ControlServer = { port: number, token: string, close: () => Promise<void> };
+
+async function startControl(options: { dataDir: string, host: ControlHost, token?: string, version?: string, idleMs?: number }): Promise<ControlServer> {
+  const token = options.token || crypto.randomBytes(32).toString('hex');
+  const open = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    open.add(socket);
+    socket.on('close', () => open.delete(socket));
+    serveConnection(socket, token, options.host, options.idleMs || IDLE_TIMEOUT_MS);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); });
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') { server.close(); throw new Error('The control channel could not read its port.'); }
+  const file = path.join(options.dataDir, CONTROL_FILE);
+  const pending = file + '.' + process.pid + '.tmp';
+  fs.mkdirSync(options.dataDir, { recursive: true });
+  fs.writeFileSync(pending, JSON.stringify({ port: address.port, token, pid: process.pid, version: options.version || '' }), { mode: 0o600 });
+  fs.renameSync(pending, file);
+  const close = () => new Promise<void>((resolve) => {
+    if (ownsControlFile(file, token)) fs.rmSync(file, { force: true });
+    server.close(() => resolve());
+    for (const socket of open) socket.destroy();
+  });
+  return { port: address.port, token, close };
+}
+
+export { COMMAND_NAMES, parseHistoryRemote, handleLine, startControl };
+export type { ControlHost, ControlServer, NoteRow, Reply };

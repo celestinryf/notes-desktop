@@ -3698,6 +3698,37 @@ test('macOS menu bar: Edit > Undo in an inner frame of Notes, like the Word edit
   }
 });
 
+const runControlCli = (args) => new Promise((resolve) => {
+  const child = spawn(process.execPath, [path.join(ROOT, 'scripts', 'notes-ctl.js'), ...args], { env: Object.assign({}, process.env, { NOTES_APP_DATA_DIR: dataDir }), windowsHide: true });
+  let out = '', err = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.stderr.on('data', (d) => { err += d; });
+  child.on('close', (code) => resolve({ code, out, err }));
+});
+
+test('control channel: a script finds a note, keeps it out of history and back in, and clears the history remote while Notes shows a notice', { timeout: 60000 }, async () => {
+  const created = await page.evaluate(() => window.notesApi.notes.create({ title: 'Control channel note', body: 'written by a test' }));
+  const status = await runControlCli(['status']);
+  assert.equal(status.code, 0, status.err);
+  assert.ok(JSON.parse(status.out).notes >= 1);
+  const found = await runControlCli(['notes.find', '--query', 'control channel note']);
+  assert.equal(found.code, 0, found.err);
+  assert.deepEqual(JSON.parse(found.out).notes.map((n) => n.id), [created.id]);
+  const kept = await runControlCli(['history.keepOut', '--title', 'Control channel note', '--on', 'true']);
+  assert.equal(kept.code, 0, kept.err);
+  await waitFor('the note is kept out of history', () => readNotes().notes.find((n) => n.id === created.id).keepOutOfHistory === true);
+  const back = await runControlCli(['history.keepOut', '--id', created.id, '--on', 'false']);
+  assert.equal(back.code, 0, back.err);
+  await waitFor('the note is back in history', () => readNotes().notes.find((n) => n.id === created.id).keepOutOfHistory === false);
+  const refused = await runControlCli(['history.remote.set', '--url', 'https://evil.example/a/b']);
+  assert.equal(refused.code, 1);
+  assert.equal(readNotes().settings.gitRemote || '', '');
+  const cleared = await runControlCli(['history.remote.set', '--url', '']);
+  assert.equal(cleared.code, 0, cleared.err);
+  await waitForDom(() => /An agent cleared the history remote/.test(document.getElementById('toast').textContent));
+  assert.ok(fs.existsSync(path.join(dataDir, 'control.json')));
+});
+
 test('no renderer errors were logged during the run', () => {
   assert.deepEqual(rendererErrors, []);
 });

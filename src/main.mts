@@ -24,6 +24,8 @@ import { fileManagerName, isMacPlatform, systemBinOf } from './shared/primary-ke
 import * as convert from './convert.mts';
 import { runWorker } from './run-worker.mts';
 import * as crafts from './craft-host.mts';
+import { startControl } from './control.mts';
+import type { ControlHost, ControlServer } from './control.mts';
 import * as pages from './page-host.mts';
 import { createCraftTrace } from './craft-trace.mts';
 import { ReminderScheduler } from './reminders.mts';
@@ -76,6 +78,7 @@ function releaseSource(): { client: ReleaseClient; installsInPlace: boolean } {
   return { client: macReleaseClient(autoUpdater, installer), installsInPlace: true };
 }
 const UPDATE_FIRST_CHECK_MS = 30 * 1000;
+const RESTART_REPLY_GRACE_MS = 200;
 const UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
 const UPDATE_QUIET_MS = 60 * 1000;
 const UPDATE_RETRY_MS = 60 * 1000;
@@ -658,6 +661,27 @@ function main() {
     if (win && !win.isDestroyed()) win.webContents.send('settings:changed', store.getSettings());
     stickies.broadcast('settings:changed', store.getSettings());
   }
+
+  const windowIsShown = () => !!win && !win.isDestroyed() && win.isVisible();
+  let control: ControlServer | null = null;
+  const controlHost: ControlHost = {
+    status: () => ({ version: app.getVersion(), notes: store.notes.length, historyEnabled: store.settings.gitEnabled, historyRemote: store.settings.gitRemote }),
+    notes: () => store.notes.map((n) => ({ id: n.id, title: H.deriveTitle(n), path: n.filePath, kind: n.fileKind, trashed: n.trashedAt !== null, keepOutOfHistory: n.keepOutOfHistory })),
+    setKeepOut: (id, on) => { store.setKeepOutOfHistory(id, on); fanReloaded({ reason: 'control', id }); },
+    update: () => applyUpdate({ visible: windowIsShown() }),
+    restart: () => {
+      app.relaunch({ args: (app.isPackaged ? [] : [APP_ROOT]).concat(windowIsShown() ? [] : ['--hidden']) });
+      setTimeout(() => { quitting = true; app.quit(); }, RESTART_REPLY_GRACE_MS);
+    },
+    getRemote: () => store.settings.gitRemote,
+    setRemote: async (url) => {
+      const before = store.getSettings();
+      store.setSettings({ gitRemote: url });
+      await applySettingsEffects(before);
+      broadcastSettings();
+      if (win && !win.isDestroyed()) win.webContents.send('app:notice', url ? 'An agent set the history remote to ' + url : 'An agent cleared the history remote.');
+    },
+  };
 
   let craftsReady: Record<string, boolean> = {};
   function info() {
@@ -1931,7 +1955,7 @@ function main() {
       .catch(() => {})
       .finally(() => { flushStore(); searchIndex.stop(); reminders.stop(); if (botChild) killTree(botChild); for (const s of live.sessions.values()) { if (s.role === 'host') { try { s.server?.close(); } catch (_) {  } } } vaults.closeAll(); stickies.closeAll(); app.quit(); });
   });
-  app.on('will-quit', () => { stopAllCompiles(); globalShortcut.unregisterAll(); searchIndex.stop(); writeRuntime({ visible: false, exiting: true }); });
+  app.on('will-quit', () => { if (control) control.close(); stopAllCompiles(); globalShortcut.unregisterAll(); searchIndex.stop(); writeRuntime({ visible: false, exiting: true }); });
   app.on('window-all-closed', () => {  });
   app.on('activate', showWindow);
 
@@ -1972,5 +1996,6 @@ function main() {
       setInterval(() => { checkForUpdate('when-behind').catch(() => {}); }, UPDATE_EVERY_MS);
     }
     live.restore().catch((err) => console.error('[live] restore failed', err));
+    if (process.env.NOTES_APP_NO_CONTROL !== '1') startControl({ dataDir: DATA_DIR, host: controlHost, version: app.getVersion() }).then((started) => { control = started; }, (err) => console.error('[control] start failed', err));
   });
 }
