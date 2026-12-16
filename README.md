@@ -20,7 +20,7 @@ A notes app for Windows that opens from anywhere with **Ctrl+Alt+N**. It keeps y
 
 ## Install and run
 
-You need Windows, [Node.js](https://nodejs.org) 24 and [pnpm](https://pnpm.io) 12 (the versions Notes is developed with). Use Node 24 for the tests: a unit test failed on Node 26 in a macOS setup run, so with a newer default Node run `pnpm test` under 24 (for example `fnm exec --using=24 pnpm test`). Notes brings its own git (through [dugite](https://github.com/desktop/dugite), which `pnpm install` downloads, about 50 MB, so the install needs the network) for version history and sync, so you do not need git installed.
+You need Windows, [Node.js](https://nodejs.org) 26 (the current release) and [pnpm](https://pnpm.io) 12 (the versions Notes is developed with). Notes brings its own git (through [dugite](https://github.com/desktop/dugite), which `pnpm install` downloads, about 50 MB, so the install needs the network) for version history and sync, so you do not need git installed.
 
 ```
 git clone https://github.com/celestinryf/notes-desktop.git

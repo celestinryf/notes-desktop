@@ -199,3 +199,12 @@ test('incoming links follow the substring rule for any id, in any case, and igno
   assert.equal(index.incoming('x'.repeat(200)), null, 'ids longer than a stored link fall back to a scan');
   index.close();
 });
+
+test('rewriting an indexed note repeatedly never fails on SQLite row ids too large for a JavaScript number', () => {
+  const store = makeStore();
+  const index = indexFor(store);
+  const id = store.create({ title: '', body: 'first body about gardens' }).id;
+  for (let i = 0; i < 40; i++) store.update(id, { body: 'revision ' + i + ' about gardens and birds' });
+  assert.equal(index.size(), 1);
+  index.close();
+});
