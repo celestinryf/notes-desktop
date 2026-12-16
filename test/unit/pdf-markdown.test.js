@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { pdfPagesToMarkdown } = require('../../src/pdf-markdown.mts');
 const { escapeInline, escapeLineStart, codeSpan, fence } = require('../../src/markdown-escape.mts');
 const { renderMarkdown } = require('../../src/convert.mts');
+const { rng } = require('../helpers/rng');
 
 const span = (text, style = '') => ({ text, mono: style.includes('mono'), bold: style.includes('bold') });
 function line(content, top, opts = {}) {
@@ -165,17 +166,6 @@ test('escapeInline keeps underscores inside words and escapes the ones that coul
   assert.equal(escapeInline('x_ _y'), 'x\\_ \\_y');
   assert.equal(escapeInline('é_ü 9_9'), 'é_ü 9_9');
 });
-
-function rng(seed) {
-  let s = seed >>> 0;
-  return () => {
-    s = (s + 0x6D2B79F5) >>> 0;
-    let t = s;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 const md = { render: (markdown) => renderMarkdown(markdown) };
 const ENTITIES = { '&lt;': '<', '&gt;': '>', '&amp;': '&', '&quot;': '"', '&#39;': "'" };
