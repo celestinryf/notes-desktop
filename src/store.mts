@@ -279,6 +279,11 @@ function removeIfPresent(file: string) {
   try { fs.rmSync(file, { force: true }); return true; } catch (_) { return false; }
 }
 
+function setAsideTime(suffix: string) {
+  const m = /^(\d+)(?:-\d+)?$/.exec(suffix);
+  return m ? Number(m[1]) : 0;
+}
+
 function moveAside(from: string, to: string) {
   try { fs.renameSync(from, to); return true; } catch (_) { return false; }
 }
@@ -686,6 +691,7 @@ class Store {
   saveBlocked: boolean | undefined;
   recoveredFromBackup: boolean | undefined;
   damage: 'notKept' | 'notReplaced' | null;
+  staleJournal: boolean;
   journalId: string | null;
   journalReady: boolean;
   journalBytes: number;
@@ -715,6 +721,7 @@ class Store {
     this.settings = Object.assign({}, DEFAULT_SETTINGS);
     this.lastBackupAt = null;
     this.damage = null;
+    this.staleJournal = false;
     this.lastCompactedAt = 0;
     this.loadError = null;
     this.onFileText = null;
@@ -740,6 +747,7 @@ class Store {
     this.saveBlocked = false;
     this.recoveredFromBackup = false;
     this.damage = null;
+    this.staleJournal = false;
     this.loadError = null;
     this.journalId = null;
     this.journalReady = false;
@@ -764,7 +772,7 @@ class Store {
         raw = parsed.library;
       } else {
         this.loadError = parsed.error;
-        if (!this._hasDamagedCopy() && !copyAside(this.file, this.file + DAMAGED_COPY_INFIX + this.now())) {
+        if (!this._keepCopy(this.file, DAMAGED_COPY_INFIX)) {
           this.damage = 'notKept';
           this.saveBlocked = true;
         }
@@ -773,7 +781,7 @@ class Store {
       }
     }
     const onDisk = raw;
-    if (!this.saveBlocked) raw = this._replayJournal(raw);
+    if (!this.saveBlocked || this.recoveredFromBackup) raw = this._replayJournal(raw);
     const now = this.now();
     const doc: Record<string, unknown> = isObjectLike(raw) ? raw : {};
     const notes: unknown[] = Array.isArray(doc.notes) ? doc.notes : [];
@@ -789,6 +797,10 @@ class Store {
     const version = isFiniteNumber(doc.schemaVersion) ? doc.schemaVersion : 1;
     const upgrade = raw !== null && !this.saveBlocked && version < SCHEMA_VERSION;
     if (upgrade && version < TAGS_IN_FILES_VERSION) this._moveVaultTagsIntoFiles();
+    if (this.staleJournal && !this.saveBlocked && !this._keepCopy(this.journalFile, STALE_JOURNAL_INFIX)) {
+      this.damage = 'notKept';
+      this.saveBlocked = true;
+    }
     if ((this.recoveredFromBackup || upgrade) && !this.saveBlocked) {
       try { this.save(); } catch (_) {
         if (this.recoveredFromBackup) {
@@ -862,9 +874,8 @@ class Store {
     const journal = parseJournal(read.text);
     if (!journal.header || !journal.journalId || !isRecord(raw) || raw.journalId !== journal.journalId) {
       if (!journal.records.length) return raw;
-      const staleCopy = this.journalFile + STALE_JOURNAL_INFIX + this.now();
-      if (this.recoveredFromBackup) copyAside(this.journalFile, staleCopy);
-      else moveAside(this.journalFile, staleCopy);
+      if (this.recoveredFromBackup) this.staleJournal = true;
+      else moveAside(this.journalFile, this.journalFile + STALE_JOURNAL_INFIX + this.now());
       if (!this.recoveredFromBackup || !isRecord(raw) || !journal.header || !isFiniteNumber(journal.header.baseMtime) || !isFiniteNumber(raw.savedAt) || journal.header.baseMtime <= raw.savedAt) return raw;
       this.journalRecords = journal.records.length;
       return replayJournal(raw, journal.records, true, this.touched);
@@ -886,18 +897,22 @@ class Store {
     return SAVE_PAUSED[this.damage ?? 'unreadable'];
   }
 
-  _hasDamagedCopy() {
-    let damaged: Buffer;
+  _keepCopy(file: string, infix: string) {
+    return this._hasIdenticalCopy(file, infix) || copyAside(file, file + infix + this.now());
+  }
+
+  _hasIdenticalCopy(file: string, infix: string) {
+    let original: Buffer;
     let names: string[];
     try {
-      damaged = fs.readFileSync(this.file);
-      names = fs.readdirSync(this.dir);
+      original = fs.readFileSync(file);
+      names = fs.readdirSync(path.dirname(file));
     } catch (_) { return false; }
-    const prefix = path.basename(this.file) + DAMAGED_COPY_INFIX;
+    const prefix = path.basename(file) + infix;
     return names.some((name) => {
       if (!name.startsWith(prefix)) return false;
-      const copy = path.join(this.dir, name);
-      try { return fs.statSync(copy).size === damaged.length && fs.readFileSync(copy).equals(damaged); } catch (_) { return false; }
+      const copy = path.join(path.dirname(file), name);
+      try { return fs.statSync(copy).size === original.length && fs.readFileSync(copy).equals(original); } catch (_) { return false; }
     });
   }
 
@@ -1125,7 +1140,7 @@ class Store {
     try { names = fs.readdirSync(this.dir); } catch (_) { return; }
     const now = this.now();
     for (const prefix of [path.basename(this.journalFile) + STALE_JOURNAL_INFIX, path.basename(this.file) + OUTSIDE_COPY_INFIX]) {
-      const copies = names.filter((f) => f.startsWith(prefix)).map((name) => { const at = Number(name.slice(prefix.length)); return { name, at: Number.isFinite(at) ? at : 0 }; }).sort((a, b) => b.at - a.at);
+      const copies = names.filter((f) => f.startsWith(prefix)).map((name) => ({ name, at: setAsideTime(name.slice(prefix.length)) })).sort((a, b) => b.at - a.at);
       copies.forEach((c, i) => {
         if (i < keep && now - c.at <= SET_ASIDE_MAX_AGE_MS) return;
         try { fs.unlinkSync(path.join(this.dir, c.name)); } catch (_) {  }

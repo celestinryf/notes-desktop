@@ -517,13 +517,8 @@ test('damaged files that decode to the same text but differ in bytes are each ke
 });
 
 test('edits in the journal survive a recovery that cannot replace the damaged file, and land once it can', () => {
-  const { store, clock } = storeWithBackup();
-  clock.tick(60 * 1000);
-  store.create({ title: 'forces a compaction', body: 'x'.repeat(2 * 1024 * 1024) });
-  clock.tick(60 * 1000);
-  const fromJournal = store.create({ title: 'only in the journal' });
+  const { store, clock, fromJournal } = storeWithJournalOnlyEdit();
   assert.ok(fs.readFileSync(store.journalFile, 'utf8').includes(fromJournal.id), 'the last edit sits in the journal');
-  fs.writeFileSync(store.file, '{damaged', 'utf8');
   withLibraryUnreplaceable(store.file, () => {
     for (let launch = 0; launch < 2; launch++) {
       const s = new Store(store.dir, { now: clock.now }).load();
@@ -531,10 +526,56 @@ test('edits in the journal survive a recovery that cannot replace the damaged fi
       assert.ok(s.get(fromJournal.id), 'the journal edit is shown on launch ' + launch);
     }
   });
+  assert.equal(fs.readdirSync(store.dir).filter((f) => f.startsWith('notes.journal.stale-')).length, 1, 'blocked relaunches keep one copy of the journal, not one each');
+  assert.ok(fs.readFileSync(store.journalFile, 'utf8').includes(fromJournal.id), 'the journal itself is left in place while saving is paused');
   const freed = new Store(store.dir, { now: clock.now }).load();
   assert.equal(freed.saveBlocked, false);
   assert.ok(freed.get(fromJournal.id));
   assert.ok(JSON.parse(fs.readFileSync(store.file, 'utf8')).notes.some((n) => n.id === fromJournal.id), 'and is saved into notes.json');
+});
+
+function storeWithJournalOnlyEdit() {
+  const { store, clock } = storeWithBackup();
+  clock.tick(60 * 1000);
+  store.create({ title: 'forces a compaction', body: 'x'.repeat(2 * 1024 * 1024) });
+  clock.tick(60 * 1000);
+  const fromJournal = store.create({ title: 'only in the journal' });
+  fs.writeFileSync(store.file, '{damaged', 'utf8');
+  return { store, clock, fromJournal };
+}
+
+test('when the journal cannot be copied aside during recovery, saving pauses and the journal is left untouched', () => {
+  const { store, clock, fromJournal } = storeWithJournalOnlyEdit();
+  const journalBefore = fs.readFileSync(store.journalFile);
+  const realCopy = fs.copyFileSync;
+  fs.copyFileSync = (from, to, mode) => {
+    if (String(to).includes('.stale-')) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    return realCopy(from, to, mode);
+  };
+  let s;
+  try { s = new Store(store.dir, { now: clock.now }).load(); } finally { fs.copyFileSync = realCopy; }
+  assert.equal(s.saveBlocked, true);
+  assert.equal(s.damage, 'notKept');
+  assert.ok(s.get(fromJournal.id), 'the journal edit is still shown');
+  assert.ok(fs.readFileSync(store.journalFile).equals(journalBefore), 'the journal was not overwritten');
+  assert.equal(fs.readFileSync(store.file, 'utf8'), '{damaged');
+});
+
+test('when the damaged file cannot be copied aside, the journal edits are still shown read-only', () => {
+  const { store, clock, fromJournal } = storeWithJournalOnlyEdit();
+  withCopyAsideFailing(() => {
+    const s = new Store(store.dir, { now: clock.now }).load();
+    assert.equal(s.damage, 'notKept');
+    assert.ok(s.get(fromJournal.id));
+  });
+});
+
+test('set-aside copies with a -n suffix are dated by their stamp, not deleted as if from 1970', () => {
+  const at = Date.UTC(2026, 11, 15);
+  const store = new Store(tmpDir(), { now: () => at }).load();
+  for (const name of ['notes.journal.stale-' + at, 'notes.journal.stale-' + at + '-1']) fs.writeFileSync(path.join(store.dir, name), 'x');
+  store._removeSetAsideCopies(3);
+  assert.deepEqual(fs.readdirSync(store.dir).filter((f) => f.includes('.stale-')).sort(), ['notes.journal.stale-' + at, 'notes.journal.stale-' + at + '-1']);
 });
 
 test('a damaged copy never overwrites an earlier damaged copy with the same time', () => {
