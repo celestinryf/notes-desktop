@@ -275,13 +275,18 @@ function removeIfPresent(file: string) {
   try { fs.rmSync(file, { force: true }); return true; } catch (_) { return false; }
 }
 
+function copyToNewFile(from: string, target: string) {
+  try { fs.copyFileSync(from, target, fs.constants.COPYFILE_EXCL); } catch (err) {
+    if (err.code !== 'EEXIST') removeIfPresent(target);
+    throw err;
+  }
+}
+
 function copyAside(from: string, to: string) {
   for (let n = 0; n < 100; n++) {
     const target = n ? to + '-' + n : to;
-    try { retryWhileBusy(() => fs.copyFileSync(from, target, fs.constants.COPYFILE_EXCL)); return true; } catch (err) {
-      if (err.code === 'EEXIST') continue;
-      removeIfPresent(target);
-      return false;
+    try { retryWhileBusy(() => copyToNewFile(from, target)); return true; } catch (err) {
+      if (err.code !== 'EEXIST') return false;
     }
   }
   return false;
@@ -1154,18 +1159,24 @@ class Store {
   _backup(write: (target: string) => void) {
     const now = this.now();
     const written = 'notes-' + H.fileStamp(now) + '.json';
+    const target = path.join(this.backupDir, written);
     try {
       fs.mkdirSync(this.backupDir, { recursive: true });
-      write(path.join(this.backupDir, written));
-    } catch (_) { return; }
+      write(target);
+    } catch (_) {
+      removeIfPresent(target);
+      return;
+    }
     this.lastBackupAt = now;
     this._pruneBackups(written, now);
   }
 
   _pruneBackups(written: string, now: number) {
     const others = this._backupsOldestFirst(now).filter((f) => f !== written);
-    for (const doomed of others.slice(0, Math.max(0, others.length + 1 - MAX_BACKUPS))) {
-      try { fs.unlinkSync(path.join(this.backupDir, doomed)); } catch (_) { break; }
+    let excess = others.length + 1 - MAX_BACKUPS;
+    for (const name of others) {
+      if (excess <= 0) break;
+      if (removeIfPresent(path.join(this.backupDir, name))) excess--;
     }
   }
 

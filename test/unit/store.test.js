@@ -411,6 +411,69 @@ test('a copy aside that fails part way leaves no partial file and keeps the earl
   assert.equal(fs.readFileSync(path.join(dir, 'notes.json'), 'utf8'), '{later damage');
 });
 
+test('a copy aside that is busy once leaves one whole copy, not a partial one plus a -1', () => {
+  const dir = tmpDir();
+  const at = Date.UTC(2026, 11, 15);
+  fs.writeFileSync(path.join(dir, 'notes.json'), '{damaged', 'utf8');
+  const realCopy = fs.copyFileSync;
+  let busyOnce = true;
+  fs.copyFileSync = (from, to, mode) => {
+    if (String(to).includes('.corrupt-') && busyOnce) {
+      busyOnce = false;
+      fs.writeFileSync(to, '{da');
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    }
+    return realCopy(from, to, mode);
+  };
+  let s;
+  try { s = new Store(dir, { now: () => at }).load(); } finally { fs.copyFileSync = realCopy; }
+  assert.equal(s.damagedNotKept, false);
+  assert.deepEqual(damagedCopies(dir), ['notes.json.corrupt-' + at]);
+  assert.equal(fs.readFileSync(path.join(dir, 'notes.json.corrupt-' + at), 'utf8'), '{damaged');
+});
+
+test('a backup that fails part way is removed, so it neither counts as the newest backup nor takes a slot', () => {
+  const { store, clock } = makeStore();
+  store.create({ title: 'first' });
+  assert.equal(backupFiles(store).length, 1);
+  clock.tick(11 * 60 * 1000);
+  const realCopy = fs.copyFileSync;
+  fs.copyFileSync = (from, to, mode) => {
+    if (String(to).startsWith(store.backupDir)) { fs.writeFileSync(to, '{"no'); throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); }
+    return realCopy(from, to, mode);
+  };
+  try { store.create({ title: 'second' }); } finally { fs.copyFileSync = realCopy; }
+  assert.equal(backupFiles(store).length, 1, 'no partial backup left behind');
+  clock.tick(60 * 1000);
+  new Store(store.dir, { now: clock.now }).load().create({ title: 'after relaunch' });
+  assert.equal(backupFiles(store).length, 2, 'the next launch backs up, as the failed one never counted');
+});
+
+test('a backup that cannot be deleted is skipped and the next oldest is pruned instead', () => {
+  const { store, clock } = makeStore();
+  store.create({ title: 'seed' });
+  for (let i = 0; i < 9; i++) {
+    clock.tick(11 * 60 * 1000);
+    store.create({ title: 'n' + i });
+  }
+  const before = backupFiles(store);
+  assert.equal(before.length, 10);
+  const [locked, nextOldest] = before;
+  const realRm = fs.rmSync;
+  fs.rmSync = (target, opts) => {
+    if (path.basename(String(target)) === locked) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    return realRm(target, opts);
+  };
+  try {
+    clock.tick(11 * 60 * 1000);
+    store.create({ title: 'one more' });
+  } finally { fs.rmSync = realRm; }
+  const after = backupFiles(store);
+  assert.equal(after.length, 10);
+  assert.ok(after.includes(locked), 'the locked one is still there');
+  assert.ok(!after.includes(nextOldest), 'the next oldest made room instead');
+});
+
 test('a damaged copy never overwrites an earlier damaged copy with the same time', () => {
   const dir = tmpDir();
   const at = Date.UTC(2026, 11, 15);
