@@ -562,6 +562,22 @@ test('when the journal cannot be copied aside during recovery, saving pauses and
   assert.equal(fs.readFileSync(store.file, 'utf8'), '{damaged');
 });
 
+test('a locked journal during recovery pauses saving with its own message, not "could not be read"', () => {
+  const { store, clock } = storeWithJournalOnlyEdit();
+  const realRead = fs.readFileSync;
+  fs.readFileSync = (file, ...rest) => {
+    if (path.resolve(String(file)) === path.resolve(store.journalFile)) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    return realRead(file, ...rest);
+  };
+  let s;
+  try { s = new Store(store.dir, { now: clock.now }).load(); } finally { fs.readFileSync = realRead; }
+  assert.equal(s.recoveredFromBackup, true);
+  assert.equal(s.saveBlocked, true);
+  assert.equal(s.damage, 'journalUnreadable');
+  assert.match(s.saveBlockedText(), /could not read your latest edits/);
+  assert.equal(fs.readFileSync(store.file, 'utf8'), '{damaged');
+});
+
 test('when the damaged file cannot be copied aside, the journal edits are still shown read-only', () => {
   const { store, clock, fromJournal } = storeWithJournalOnlyEdit();
   withCopyAsideFailing(() => {

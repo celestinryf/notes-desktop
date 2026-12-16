@@ -28,6 +28,7 @@ const SAVE_PAUSED = {
   notKept: 'Your notes file is damaged and Notes could not keep a copy of it. Saving is paused so it is not overwritten; restart Notes to try again.',
   notReplaced: 'Your notes file is damaged and Notes could not replace it with the newest backup (it may be read-only or locked). Saving is paused so nothing is lost; restart Notes once the file can be changed.',
   journalNotKept: 'Your notes file is damaged, and Notes could not keep a copy of your latest edits before restoring the newest backup. Saving is paused so they are not lost; restart Notes to try again.',
+  journalUnreadable: 'Your notes file is damaged, and Notes could not read your latest edits (they may be locked by another program) to add them to the newest backup. Saving is paused so they are not lost; restart Notes once they are free.',
 } as const;
 const DAMAGED_COPY_INFIX = '.corrupt-';
 const OUTSIDE_COPY_INFIX = '.outside-';
@@ -873,6 +874,7 @@ class Store {
   _replayJournal(raw: unknown): unknown {
     const read = readWithRetry(this.journalFile);
     if (read.error) {
+      if (this.recoveredFromBackup) this.damage ??= 'journalUnreadable';
       this.loadError = read.error;
       this.saveBlocked = true;
       return raw;
