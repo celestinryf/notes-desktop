@@ -555,7 +555,8 @@ test('when the journal cannot be copied aside during recovery, saving pauses and
   let s;
   try { s = new Store(store.dir, { now: clock.now }).load(); } finally { fs.copyFileSync = realCopy; }
   assert.equal(s.saveBlocked, true);
-  assert.equal(s.damage, 'notKept');
+  assert.equal(s.damage, 'journalNotKept');
+  assert.match(s.saveBlockedText(), /could not keep a copy of your latest edits/);
   assert.ok(s.get(fromJournal.id), 'the journal edit is still shown');
   assert.ok(fs.readFileSync(store.journalFile).equals(journalBefore), 'the journal was not overwritten');
   assert.equal(fs.readFileSync(store.file, 'utf8'), '{damaged');
@@ -568,6 +569,17 @@ test('when the damaged file cannot be copied aside, the journal edits are still 
     assert.equal(s.damage, 'notKept');
     assert.ok(s.get(fromJournal.id));
   });
+});
+
+test('the journal copy a recovery relies on survives the pruning in that same save, however old it is', () => {
+  const { store, clock, fromJournal } = storeWithJournalOnlyEdit();
+  const oldCopy = store.journalFile + '.stale-' + (Date.now() - 400 * 24 * 60 * 60 * 1000);
+  fs.copyFileSync(store.journalFile, oldCopy);
+  for (let i = 1; i <= 3; i++) fs.writeFileSync(store.journalFile + '.stale-' + (Date.now() + i), 'other ' + i);
+  const s = new Store(store.dir, { now: () => Date.now() }).load();
+  assert.equal(s.saveBlocked, false);
+  assert.ok(s.get(fromJournal.id));
+  assert.ok(fs.existsSync(oldCopy), 'the reused copy of the journal is not pruned by the recovery save');
 });
 
 test('set-aside copies with a -n suffix are dated by their stamp, not deleted as if from 1970', () => {

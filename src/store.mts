@@ -27,6 +27,7 @@ const SAVE_PAUSED = {
   unreadable: 'Your notes file could not be read (it may be locked by another program). Saving is paused so nothing is overwritten; restart Notes once it is free.',
   notKept: 'Your notes file is damaged and Notes could not keep a copy of it. Saving is paused so it is not overwritten; restart Notes to try again.',
   notReplaced: 'Your notes file is damaged and Notes could not replace it with the newest backup (it may be read-only or locked). Saving is paused so nothing is lost; restart Notes once the file can be changed.',
+  journalNotKept: 'Your notes file is damaged, and Notes could not keep a copy of your latest edits before restoring the newest backup. Saving is paused so they are not lost; restart Notes to try again.',
 } as const;
 const DAMAGED_COPY_INFIX = '.corrupt-';
 const OUTSIDE_COPY_INFIX = '.outside-';
@@ -295,14 +296,14 @@ function copyToNewFile(from: string, target: string) {
   }
 }
 
-function copyAside(from: string, to: string) {
+function copyAside(from: string, to: string): string | null {
   for (let n = 0; n < 100; n++) {
     const target = n ? to + '-' + n : to;
-    try { retryWhileBusy(() => copyToNewFile(from, target)); return true; } catch (err) {
-      if (err.code !== 'EEXIST') return false;
+    try { retryWhileBusy(() => copyToNewFile(from, target)); return target; } catch (err) {
+      if (err.code !== 'EEXIST') return null;
     }
   }
-  return false;
+  return null;
 }
 
 function backupStamp(name: string) {
@@ -690,8 +691,9 @@ class Store {
   onIndexChange: ((update: IndexUpdate) => void) | null;
   saveBlocked: boolean | undefined;
   recoveredFromBackup: boolean | undefined;
-  damage: 'notKept' | 'notReplaced' | null;
+  damage: keyof typeof SAVE_PAUSED | null;
   staleJournal: boolean;
+  journalKeptAs: string | null;
   journalId: string | null;
   journalReady: boolean;
   journalBytes: number;
@@ -722,6 +724,7 @@ class Store {
     this.lastBackupAt = null;
     this.damage = null;
     this.staleJournal = false;
+    this.journalKeptAs = null;
     this.lastCompactedAt = 0;
     this.loadError = null;
     this.onFileText = null;
@@ -748,6 +751,7 @@ class Store {
     this.recoveredFromBackup = false;
     this.damage = null;
     this.staleJournal = false;
+    this.journalKeptAs = null;
     this.loadError = null;
     this.journalId = null;
     this.journalReady = false;
@@ -797,9 +801,12 @@ class Store {
     const version = isFiniteNumber(doc.schemaVersion) ? doc.schemaVersion : 1;
     const upgrade = raw !== null && !this.saveBlocked && version < SCHEMA_VERSION;
     if (upgrade && version < TAGS_IN_FILES_VERSION) this._moveVaultTagsIntoFiles();
-    if (this.staleJournal && !this.saveBlocked && !this._keepCopy(this.journalFile, STALE_JOURNAL_INFIX)) {
-      this.damage = 'notKept';
-      this.saveBlocked = true;
+    if (this.staleJournal && !this.saveBlocked) {
+      this.journalKeptAs = this._keepCopy(this.journalFile, STALE_JOURNAL_INFIX);
+      if (!this.journalKeptAs) {
+        this.damage = 'journalNotKept';
+        this.saveBlocked = true;
+      }
     }
     if ((this.recoveredFromBackup || upgrade) && !this.saveBlocked) {
       try { this.save(); } catch (_) {
@@ -898,22 +905,21 @@ class Store {
   }
 
   _keepCopy(file: string, infix: string) {
-    return this._hasIdenticalCopy(file, infix) || copyAside(file, file + infix + this.now());
+    return this._identicalCopy(file, infix) ?? copyAside(file, file + infix + this.now());
   }
 
-  _hasIdenticalCopy(file: string, infix: string) {
+  _identicalCopy(file: string, infix: string) {
     let original: Buffer;
     let names: string[];
     try {
       original = fs.readFileSync(file);
       names = fs.readdirSync(path.dirname(file));
-    } catch (_) { return false; }
+    } catch (_) { return null; }
     const prefix = path.basename(file) + infix;
-    return names.some((name) => {
-      if (!name.startsWith(prefix)) return false;
-      const copy = path.join(path.dirname(file), name);
+    const same = (copy: string) => {
       try { return fs.statSync(copy).size === original.length && fs.readFileSync(copy).equals(original); } catch (_) { return false; }
-    });
+    };
+    return names.filter((name) => name.startsWith(prefix)).map((name) => path.join(path.dirname(file), name)).find(same) ?? null;
   }
 
   _assertCanSave() {
@@ -1140,7 +1146,7 @@ class Store {
     try { names = fs.readdirSync(this.dir); } catch (_) { return; }
     const now = this.now();
     for (const prefix of [path.basename(this.journalFile) + STALE_JOURNAL_INFIX, path.basename(this.file) + OUTSIDE_COPY_INFIX]) {
-      const copies = names.filter((f) => f.startsWith(prefix)).map((name) => ({ name, at: setAsideTime(name.slice(prefix.length)) })).sort((a, b) => b.at - a.at);
+      const copies = names.filter((f) => f.startsWith(prefix) && path.join(this.dir, f) !== this.journalKeptAs).map((name) => ({ name, at: setAsideTime(name.slice(prefix.length)) })).sort((a, b) => b.at - a.at);
       copies.forEach((c, i) => {
         if (i < keep && now - c.at <= SET_ASIDE_MAX_AGE_MS) return;
         try { fs.unlinkSync(path.join(this.dir, c.name)); } catch (_) {  }
