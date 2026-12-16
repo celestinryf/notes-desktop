@@ -1045,7 +1045,8 @@ class Store {
 
   _compactionDue() {
     if (!fs.existsSync(this.file) || !fs.existsSync(this.journalFile)) return true;
-    return this.now() - this.lastCompactedAt >= BACKUP_MIN_INTERVAL_MS;
+    const since = this.now() - this.lastCompactedAt;
+    return since < 0 || since >= BACKUP_MIN_INTERVAL_MS;
   }
 
   _compact() {
@@ -1139,8 +1140,8 @@ class Store {
   }
 
   _backupsOldestFirst(now: number) {
-    const keepRank = (name: string) => { const at = backupStamp(name); return at !== null && at <= now ? at : Number.MIN_SAFE_INTEGER; };
-    return this._backupNames().sort((a, b) => keepRank(a) - keepRank(b));
+    const rank = (name: string) => { const at = backupStamp(name); return { past: at !== null && at <= now ? 1 : 0, at: at ?? Number.NEGATIVE_INFINITY }; };
+    return this._backupNames().map((name) => ({ name, ...rank(name) })).sort((a, b) => a.past - b.past || a.at - b.at || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).map((b) => b.name);
   }
 
   _backup(write: (target: string) => void) {

@@ -155,12 +155,12 @@ function storeWithBackup() {
   const { store, clock } = makeStore();
   const kept = store.create({ title: 'keep me' });
   clock.tick(11 * 60 * 1000);
-  store.create({ title: 'makes a backup' });
-  return { store, clock, kept };
+  const newest = store.create({ title: 'makes a backup' });
+  return { store, clock, kept, newest };
 }
 
 test('corrupt data file is copied aside unchanged and the newest backup is used', () => {
-  const { store, kept: a } = storeWithBackup();
+  const { store, kept: a, newest } = storeWithBackup();
   assert.equal(fs.readdirSync(store.backupDir).length, 2, 'one backup after each of the two writes of notes.json');
   fs.writeFileSync(store.file, '{not json', 'utf8');
   const recovered = new Store(store.dir).load();
@@ -168,6 +168,7 @@ test('corrupt data file is copied aside unchanged and the newest backup is used'
   assert.equal(recovered.saveBlocked, false);
   assert.equal(recovered.damagedNotKept, false);
   assert.ok(recovered.get(a.id), 'note from backup survives');
+  assert.ok(recovered.get(newest.id), 'the newer of the two backups is the one used');
   assert.ok(fs.readdirSync(store.dir).some((f) => f.startsWith('notes.json.corrupt-')));
   const copies = damagedCopies(store.dir);
   assert.equal(copies.length, 1);
@@ -323,8 +324,9 @@ test('a clock set back during a session backs up again instead of waiting for th
   store.create({ title: 'a' });
   assert.equal(backupFiles(store).length, 1);
   t -= 24 * 60 * 60 * 1000;
-  store._maybeBackup();
+  store.create({ title: 'b' });
   assert.equal(backupFiles(store).length, 2);
+  assert.ok(JSON.parse(fs.readFileSync(store.file, 'utf8')).notes.some((n) => n.title === 'b'), 'the edit was compacted into notes.json, not left waiting in the journal');
 });
 
 test('the newest backup time ignores unreadable folders and names', () => {
@@ -344,12 +346,39 @@ test('a clock inside the first ten minutes of 1970 still takes the first backup'
 });
 
 test('recovery takes the newest dated backup, not a future-dated or undated name that sorts later', () => {
-  const { store, kept } = storeWithBackup();
+  const { store, kept, newest } = storeWithBackup();
   writeBackup(store, Date.UTC(2099, 0, 1));
   writeBackup(store, 0, 'notes-copy.json');
   fs.writeFileSync(store.file, '{broken', 'utf8');
   const recovered = new Store(store.dir).load();
   assert.ok(recovered.get(kept.id), 'the dated backup with the note wins');
+  assert.ok(recovered.get(newest.id), 'and it is the newest dated one');
+});
+
+const writeBackupHolding = (store, name, title) => {
+  fs.mkdirSync(store.backupDir, { recursive: true });
+  fs.writeFileSync(path.join(store.backupDir, name), JSON.stringify({ notes: [{ id: title, title, body: '' }] }));
+};
+
+test('with only future-dated and undated backups, recovery takes the latest stamp and pruning drops undated, then the earliest future', () => {
+  const dir = tmpDir();
+  const now = Date.UTC(2026, 11, 15);
+  const store = new Store(dir, { now: () => now }).load();
+  const stamped = (at) => 'notes-' + H.fileStamp(at) + '.json';
+  writeBackupHolding(store, 'notes-copy.json', 'undated');
+  writeBackupHolding(store, stamped(Date.UTC(2099, 0, 2)), 'later future');
+  writeBackupHolding(store, stamped(Date.UTC(2099, 0, 1)), 'earlier future');
+  assert.deepEqual(store._backupsOldestFirst(now), ['notes-copy.json', stamped(Date.UTC(2099, 0, 1)), stamped(Date.UTC(2099, 0, 2))]);
+  fs.writeFileSync(path.join(dir, 'notes.json'), '{broken', 'utf8');
+  const recovered = new Store(dir, { now: () => now }).load();
+  assert.ok(recovered.get('later future'));
+  assert.equal(recovered.get('earlier future'), null);
+});
+
+test('backups that tie on rank are ordered by name, whatever order the folder lists them in', () => {
+  const { store } = makeStore();
+  for (const name of ['notes-zz.json', 'notes-aa.json', 'other.json']) writeBackup(store, 0, name);
+  assert.deepEqual(store._backupsOldestFirst(Date.now()), ['notes-aa.json', 'notes-zz.json', 'other.json']);
 });
 
 test('an unreadable newest backup does not stop recovery from the next one', () => {
