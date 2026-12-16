@@ -23,8 +23,12 @@ const JOURNAL_SHARE_OF_BASE = 0.25;
 const SET_ASIDE_KEPT = 3;
 const SET_ASIDE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const STALE_JOURNAL_INFIX = '.stale-';
-const SAVE_PAUSED_UNREADABLE = 'Your notes file could not be read (it may be locked by another program). Saving is paused so nothing is overwritten; restart Notes once it is free.';
-const SAVE_PAUSED_DAMAGED = 'Your notes file is damaged and Notes could not keep a copy of it. Saving is paused so it is not overwritten; restart Notes to try again.';
+const SAVE_PAUSED = {
+  unreadable: 'Your notes file could not be read (it may be locked by another program). Saving is paused so nothing is overwritten; restart Notes once it is free.',
+  notKept: 'Your notes file is damaged and Notes could not keep a copy of it. Saving is paused so it is not overwritten; restart Notes to try again.',
+  notReplaced: 'Your notes file is damaged and Notes could not replace it with the newest backup (it may be read-only or locked). Saving is paused so nothing is lost; restart Notes once the file can be changed.',
+} as const;
+const DAMAGED_COPY_INFIX = '.corrupt-';
 const OUTSIDE_COPY_INFIX = '.outside-';
 const OUTSIDE_WRITE_RETRY_MS = 2000;
 const SCAN_YIELD_EVERY = 256;
@@ -677,7 +681,7 @@ class Store {
   onIndexChange: ((update: IndexUpdate) => void) | null;
   saveBlocked: boolean | undefined;
   recoveredFromBackup: boolean | undefined;
-  damagedNotKept: boolean | undefined;
+  damage: 'notKept' | 'notReplaced' | null;
   journalId: string | null;
   journalReady: boolean;
   journalBytes: number;
@@ -706,6 +710,7 @@ class Store {
     this.vaults = [];
     this.settings = Object.assign({}, DEFAULT_SETTINGS);
     this.lastBackupAt = null;
+    this.damage = null;
     this.lastCompactedAt = 0;
     this.loadError = null;
     this.onFileText = null;
@@ -730,7 +735,7 @@ class Store {
     let raw: unknown = null;
     this.saveBlocked = false;
     this.recoveredFromBackup = false;
-    this.damagedNotKept = false;
+    this.damage = null;
     this.loadError = null;
     this.journalId = null;
     this.journalReady = false;
@@ -755,8 +760,10 @@ class Store {
         raw = parsed.library;
       } else {
         this.loadError = parsed.error;
-        this.damagedNotKept = !copyAside(this.file, this.file + '.corrupt-' + this.now());
-        if (this.damagedNotKept) this.saveBlocked = true;
+        if (!this._hasDamagedCopy(base.text) && !copyAside(this.file, this.file + DAMAGED_COPY_INFIX + this.now())) {
+          this.damage = 'notKept';
+          this.saveBlocked = true;
+        }
         raw = this._loadNewestBackup();
         this.recoveredFromBackup = true;
       }
@@ -779,7 +786,12 @@ class Store {
     const upgrade = raw !== null && !this.saveBlocked && version < SCHEMA_VERSION;
     if (upgrade && version < TAGS_IN_FILES_VERSION) this._moveVaultTagsIntoFiles();
     if ((this.recoveredFromBackup || upgrade) && !this.saveBlocked) {
-      try { this.save(); } catch (_) {  }
+      try { this.save(); } catch (_) {
+        if (this.recoveredFromBackup) {
+          this.damage = 'notReplaced';
+          this.saveBlocked = true;
+        }
+      }
     }
     return this;
   }
@@ -865,7 +877,17 @@ class Store {
 
   saveBlockedText() {
     if (!this.saveBlocked) return null;
-    return this.damagedNotKept ? SAVE_PAUSED_DAMAGED : SAVE_PAUSED_UNREADABLE;
+    return SAVE_PAUSED[this.damage ?? 'unreadable'];
+  }
+
+  _hasDamagedCopy(text: string) {
+    let names: string[];
+    try { names = fs.readdirSync(this.dir); } catch (_) { return false; }
+    const prefix = path.basename(this.file) + DAMAGED_COPY_INFIX;
+    return names.some((name) => {
+      if (!name.startsWith(prefix)) return false;
+      try { return fs.readFileSync(path.join(this.dir, name), 'utf8') === text; } catch (_) { return false; }
+    });
   }
 
   _assertCanSave() {
