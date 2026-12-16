@@ -128,7 +128,7 @@ interface NotePatch extends NoteCreate { remindedAt?: number | null }
 
 interface AppInfo {
   version: string; dataDir: string; hotkey: string; hotkeyRegistered: boolean; hotkeyFallback: boolean; hotkeyDisplay: string;
-  platform: NodeJS.Platform; crafts: Record<string, boolean>; loadError: string | null; documentsDir: string; saveBlocked: boolean;
+  platform: NodeJS.Platform; crafts: Record<string, boolean>; loadError: string | null; documentsDir: string; saveBlockedText: string | null;
   drySpeech: boolean; recoveredNotes: number | null; craftTrace: boolean;
   notesDir: string | null; homeVaultId: string | null; movedToFiles: MovedToFiles | null; filesError: string | null;
 }

@@ -23,6 +23,8 @@ const JOURNAL_SHARE_OF_BASE = 0.25;
 const SET_ASIDE_KEPT = 3;
 const SET_ASIDE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const STALE_JOURNAL_INFIX = '.stale-';
+const SAVE_PAUSED_UNREADABLE = 'Your notes file could not be read (it may be locked by another program). Saving is paused so nothing is overwritten; restart Notes once it is free.';
+const SAVE_PAUSED_DAMAGED = 'Your notes file is damaged and Notes could not keep a copy of it. Saving is paused so it is not overwritten; restart Notes to try again.';
 const OUTSIDE_COPY_INFIX = '.outside-';
 const OUTSIDE_WRITE_RETRY_MS = 2000;
 const SCAN_YIELD_EVERY = 256;
@@ -261,6 +263,20 @@ function writeFileAtomic(file: string, text: string) {
     try { fs.rmSync(tmp, { force: true }); } catch (_) {  }
     throw err;
   }
+}
+
+function parseLibrary(text: string): { library: Record<string, unknown>; error: null } | { library: null; error: Error } {
+  let raw: unknown;
+  try { raw = JSON.parse(text); } catch (err) { return { library: null, error: err }; }
+  return isRecord(raw) ? { library: raw, error: null } : { library: null, error: new Error('notes.json holds no notes library') };
+}
+
+function copyAside(from: string, to: string) {
+  try { retryWhileBusy(() => fs.copyFileSync(from, to)); return true; } catch (_) { return false; }
+}
+
+function backupStamp(name: string) {
+  return name.startsWith('notes-') && name.endsWith('.json') ? H.parseFileStamp(name.slice('notes-'.length, -'.json'.length)) : null;
 }
 
 function readWithRetry(file: string): { text: string | null; error: Error | null } {
@@ -636,7 +652,7 @@ class Store {
   folders: Folder[];
   vaults: Vault[];
   settings: Settings;
-  lastBackupAt: number;
+  lastBackupAt: number | null;
   lastCompactedAt: number;
   loadError: Error | null;
   onFileText: ((id: string) => void) | null;
@@ -644,7 +660,7 @@ class Store {
   onIndexChange: ((update: IndexUpdate) => void) | null;
   saveBlocked: boolean | undefined;
   recoveredFromBackup: boolean | undefined;
-  backupSuspended: boolean | undefined;
+  damagedNotKept: boolean | undefined;
   journalId: string | null;
   journalReady: boolean;
   journalBytes: number;
@@ -672,7 +688,7 @@ class Store {
     this.folders = [];
     this.vaults = [];
     this.settings = Object.assign({}, DEFAULT_SETTINGS);
-    this.lastBackupAt = 0;
+    this.lastBackupAt = null;
     this.lastCompactedAt = 0;
     this.loadError = null;
     this.onFileText = null;
@@ -697,7 +713,7 @@ class Store {
     let raw: unknown = null;
     this.saveBlocked = false;
     this.recoveredFromBackup = false;
-    this.backupSuspended = false;
+    this.damagedNotKept = false;
     this.loadError = null;
     this.journalId = null;
     this.journalReady = false;
@@ -717,17 +733,15 @@ class Store {
       this.saveBlocked = true;
     } else if (base.text !== null) {
       this.baseBytes = base.text.length;
-      try {
-        raw = JSON.parse(base.text);
-      } catch (err) {
-        this.loadError = err;
-        const quarantined = this.file + '.corrupt-' + this.now();
-        try { fs.renameSync(this.file, quarantined); } catch (_) {
-          this.backupSuspended = true;
-        }
+      const parsed = parseLibrary(base.text);
+      if (parsed.library) {
+        raw = parsed.library;
+      } else {
+        this.loadError = parsed.error;
+        this.damagedNotKept = !copyAside(this.file, this.file + '.corrupt-' + this.now());
+        if (this.damagedNotKept) this.saveBlocked = true;
         raw = this._loadNewestBackup();
         this.recoveredFromBackup = true;
-        if (!raw && this.backupSuspended) this.saveBlocked = true;
       }
     }
     const onDisk = raw;
@@ -833,10 +847,14 @@ class Store {
     return { schemaVersion: SCHEMA_VERSION, savedAt: this.now(), journalId: journalId === undefined ? this.journalId : journalId, settings: this.settings, vaults: this.vaults, folders: this.folders, notes: this.notes };
   }
 
+  saveBlockedText() {
+    if (!this.saveBlocked) return null;
+    return this.damagedNotKept ? SAVE_PAUSED_DAMAGED : SAVE_PAUSED_UNREADABLE;
+  }
+
   _assertCanSave() {
-    if (this.saveBlocked) {
-      throw Object.assign(new Error('Your notes file could not be read when Notes started (it may be locked by another program). Saving is paused so nothing is overwritten; restart Notes once the file is free.'), { code: 'ESAVEBLOCKED' });
-    }
+    const text = this.saveBlockedText();
+    if (text) throw Object.assign(new Error(text), { code: 'ESAVEBLOCKED' });
   }
 
   save(change?: Change) {
@@ -1028,7 +1046,6 @@ class Store {
 
   _compact() {
     fs.mkdirSync(this.dir, { recursive: true });
-    const overwritesUnmovedCorruptFile = !!this.backupSuspended;
     const journalId = crypto.randomUUID();
     const text = JSON.stringify(this.serialize(journalId), null, 2);
     writeFileAtomic(this.file, text);
@@ -1040,8 +1057,7 @@ class Store {
     this.journalId = journalId;
     this.baseBytes = text.length;
     this.lastCompactedAt = this.now();
-    this.backupSuspended = false;
-    if (!overwritesUnmovedCorruptFile) this._maybeBackup();
+    this._maybeBackup();
     this.journalRecords = 0;
     this.journalReady = stamp !== null && this._startJournal(journalId, stamp);
     this._removeSetAsideCopies(SET_ASIDE_KEPT);
@@ -1101,19 +1117,40 @@ class Store {
   }
 
   _maybeBackup() {
-    if (!fs.existsSync(this.file) || this.now() - this.lastBackupAt < BACKUP_MIN_INTERVAL_MS) return;
+    const now = this.now();
+    if (this.lastBackupAt === null || this.lastBackupAt > now) this.lastBackupAt = this._newestBackupAt(now);
+    if (!fs.existsSync(this.file) || now - this.lastBackupAt < BACKUP_MIN_INTERVAL_MS) return;
     this._backup((target) => fs.copyFileSync(this.file, target));
+  }
+
+  _backupNames() {
+    try { return fs.readdirSync(this.backupDir).filter((f) => f.endsWith('.json')); } catch (_) { return []; }
+  }
+
+  _newestBackupAt(now: number) {
+    return this._backupNames().reduce((newest, name) => {
+      const at = backupStamp(name);
+      return at !== null && at <= now && at > newest ? at : newest;
+    }, 0);
   }
 
   _backup(write: (target: string) => void) {
     const now = this.now();
+    const written = 'notes-' + H.fileStamp(now) + '.json';
     try {
       fs.mkdirSync(this.backupDir, { recursive: true });
-      write(path.join(this.backupDir, 'notes-' + H.fileStamp(now) + '.json'));
+      write(path.join(this.backupDir, written));
     } catch (_) { return; }
     this.lastBackupAt = now;
-    const files = fs.readdirSync(this.backupDir).filter((f) => f.endsWith('.json')).sort();
-    while (files.length > MAX_BACKUPS) { const oldest = files.shift(); if (!oldest) break; try { fs.unlinkSync(path.join(this.backupDir, oldest)); } catch (_) { break; } }
+    this._pruneBackups(written, now);
+  }
+
+  _pruneBackups(written: string, now: number) {
+    const keepRank = (name: string) => { const at = backupStamp(name); return at !== null && at <= now ? at : Number.MIN_SAFE_INTEGER; };
+    const others = this._backupNames().filter((f) => f !== written).sort((a, b) => keepRank(a) - keepRank(b));
+    for (const doomed of others.slice(0, Math.max(0, others.length + 1 - MAX_BACKUPS))) {
+      try { fs.unlinkSync(path.join(this.backupDir, doomed)); } catch (_) { break; }
+    }
   }
 
   list(opts?: ListOpts, candidates?: ReadonlySet<string> | null) {

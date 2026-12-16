@@ -672,7 +672,7 @@ function main() {
       crafts: craftsReady,
       loadError: store.loadError ? String(store.loadError.message || store.loadError) : null,
       documentsDir: app.getPath('documents'),
-      saveBlocked: !!store.saveBlocked,
+      saveBlockedText: store.saveBlockedText(),
       drySpeech: process.env.NOTES_APP_DRY_SPEECH === '1',
       recoveredNotes: store.recoveredFromBackup ? store.notes.length : null,
       craftTrace: trace.enabled,

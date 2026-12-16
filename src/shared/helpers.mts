@@ -677,6 +677,15 @@ function fileStamp(date?: number) {
   return new Date(date === undefined ? Date.now() : date).toISOString().replace(/[:.]/g, '-');
 }
 
+const FILE_STAMP = /^([+-]\d{6}|\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/;
+
+function parseFileStamp(stamp: string): number | null {
+  const m = FILE_STAMP.exec(stamp);
+  if (!m) return null;
+  const at = Date.parse(m[1] + '-' + m[2] + '-' + m[3] + 'T' + m[4] + ':' + m[5] + ':' + m[6] + '.' + m[7] + 'Z');
+  return Number.isNaN(at) || fileStamp(at) !== stamp ? null : at;
+}
+
 function fuzzyScore(query: string | null | undefined, text: string | null | undefined) {
   const q = String(query || '').toLowerCase().replace(/\s+/g, ' ').trim();
   const t = String(text || '').toLowerCase();
@@ -749,7 +758,7 @@ export {
   splitFrontMatter, readFrontMatter, frontMatterText, YAML_KEY_LINE,
   isObjectLike, isRecord, GITHUB_CANCELLED, validRepoName, repoNameProblem, isGitHubHttps, githubButtonLabel, accountSentence, isAuthFailure, stringItems, tenths, traceClock, msSince, isRecycleBinPath, isWindowsBinPath, isLinkedFile, isOpenableLink, gitErrorText, isLinkedNotice,
   fuzzyScore,
-  splitAtHeadings, headingTitle, extOf, fileNameOf, isViewerOnlyFile, isPlainTextFile, isNonMarkdownFile, isTexFile, isTableFile, isHtmlPageFile, isWebLinkFile, isPageFile, hasOwnView, webLinkTarget, webLinkFileText, isLoopbackHost, loopbackUrl, webAddressFrom, localPageAddress, webLinkName, WEB_LINK_EXT, NOTE_FILE_EXT, isOoxmlWordFile, holdsNoText, sharesAsMarkdown, TEXTED_KINDS, imageBaseFor, fileStamp,
+  splitAtHeadings, headingTitle, extOf, fileNameOf, isViewerOnlyFile, isPlainTextFile, isNonMarkdownFile, isTexFile, isTableFile, isHtmlPageFile, isWebLinkFile, isPageFile, hasOwnView, webLinkTarget, webLinkFileText, isLoopbackHost, loopbackUrl, webAddressFrom, localPageAddress, webLinkName, WEB_LINK_EXT, NOTE_FILE_EXT, isOoxmlWordFile, holdsNoText, sharesAsMarkdown, TEXTED_KINDS, imageBaseFor, fileStamp, parseFileStamp,
   MAX_TEXT_BYTES, WORD_EXT, OOXML_EXT, WORD_TO_DOCX_EXT, IMAGE_EXT, IMAGE_MIME, SHEET_EXT, SHEET_TO_XLSX_EXT, CRAFT_OF, ZIP_DOC_EXT,
   UNTITLED, deriveTitle, firstLine, truncate, snippet, relativeTime, parseTags, toggleTaskAt,
   countWords, countLines, tokenize, searchHay, matchesQuery, sortNotes, outlineRow, listRow, matchExcerpt, parseAccelerator, displayAccelerator,

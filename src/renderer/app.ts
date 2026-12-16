@@ -336,7 +336,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     el.hotkeyHint.textContent = text;
     el.hotkeyHint2.textContent = text;
     el.settingsInfo.textContent = (info.notesDir ? 'Notes: ' + info.notesDir + ' · ' : info.filesError ? 'Your notes could not be moved into a folder: ' + info.filesError + ' · ' : '') + 'Data: ' + info.dataDir + (info.hotkeyFallback ? '   (preferred hotkey was taken; using ' + info.hotkeyDisplay + ')' : '');
-    if (info.saveBlocked) toast('Your notes file could not be read (it may be locked by another program). Saving is paused so nothing is overwritten; restart Notes once it is free.');
+    if (info.saveBlockedText) toast(info.saveBlockedText);
     else if (info.loadError && info.recoveredNotes) toast('Notes file was damaged; restored ' + info.recoveredNotes + (info.recoveredNotes === 1 ? ' note' : ' notes') + ' from the newest backup. The damaged file was kept beside it.');
     else if (info.loadError) toast('Notes file was damaged and no backup was found. The damaged file was kept beside notes.json.');
   }

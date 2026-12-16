@@ -149,45 +149,192 @@ test('settings are sanitized on load and on set', () => {
   assert.equal(new Store(store.dir).load().getSettings().theme, 'dark');
 });
 
-test('corrupt data file is quarantined and the newest backup is used', () => {
+const damagedCopies = (dir) => fs.readdirSync(dir).filter((f) => f.startsWith('notes.json.corrupt-'));
+
+function storeWithBackup() {
   const { store, clock } = makeStore();
-  const a = store.create({ title: 'keep me' });
+  const kept = store.create({ title: 'keep me' });
   clock.tick(11 * 60 * 1000);
-  store.create({ title: 'triggers backup' });
+  store.create({ title: 'makes a backup' });
+  return { store, clock, kept };
+}
+
+test('corrupt data file is copied aside unchanged and the newest backup is used', () => {
+  const { store, kept: a } = storeWithBackup();
   assert.equal(fs.readdirSync(store.backupDir).length, 2, 'one backup after each of the two writes of notes.json');
   fs.writeFileSync(store.file, '{not json', 'utf8');
   const recovered = new Store(store.dir).load();
   assert.ok(recovered.loadError);
+  assert.equal(recovered.saveBlocked, false);
+  assert.equal(recovered.damagedNotKept, false);
   assert.ok(recovered.get(a.id), 'note from backup survives');
   assert.ok(fs.readdirSync(store.dir).some((f) => f.startsWith('notes.json.corrupt-')));
+  const copies = damagedCopies(store.dir);
+  assert.equal(copies.length, 1);
+  assert.equal(fs.readFileSync(path.join(store.dir, copies[0]), 'utf8'), '{not json', 'the damaged bytes are kept as they were');
   assert.ok(fs.existsSync(store.file), 'recovered data written back');
+  assert.ok(JSON.parse(fs.readFileSync(store.file, 'utf8')).notes.some((n) => n.id === a.id));
   const relaunched = new Store(store.dir).load();
   assert.equal(relaunched.loadError, null);
   assert.ok(relaunched.get(a.id), 'relaunch after recovery keeps the notes');
 });
 
-test('a corrupt file that cannot be moved aside is never backed up and prunes nothing', () => {
-  const { store, clock } = makeStore();
-  const a = store.create({ title: 'keep me' });
-  clock.tick(11 * 60 * 1000);
-  store.create({ title: 'makes a backup' });
+function withCopyAsideFailing(run) {
+  const realCopy = fs.copyFileSync;
+  fs.copyFileSync = (from, to, mode) => {
+    if (String(to).includes('.corrupt-')) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    return realCopy(from, to, mode);
+  };
+  try { return run(); } finally { fs.copyFileSync = realCopy; }
+}
+
+test('a corrupt file that cannot be copied aside is never overwritten, backed up or pruned against', () => {
+  const { store, kept: a } = storeWithBackup();
   const goodBackups = fs.readdirSync(store.backupDir);
   assert.equal(goodBackups.length, 2);
   fs.writeFileSync(store.file, '{broken', 'utf8');
-  const realRename = fs.renameSync;
-  fs.renameSync = (from, to) => { if (String(to).includes('.corrupt-')) throw Object.assign(new Error('EPERM: locked'), { code: 'EPERM' }); return realRename(from, to); };
-  try {
+  withCopyAsideFailing(() => {
     for (let launch = 0; launch < 3; launch++) {
       const s = new Store(store.dir).load();
       assert.ok(s.get(a.id), 'recovered from the good backup on launch ' + launch);
-      fs.writeFileSync(store.file, '{broken', 'utf8');
+      assert.equal(s.saveBlocked, true);
+      assert.equal(s.damagedNotKept, true);
+      assert.match(s.saveBlockedText(), /could not keep a copy/);
+      assert.throws(() => s.create({ title: 'x' }), (err) => err.code === 'ESAVEBLOCKED' && /could not keep a copy/.test(err.message));
+      assert.equal(fs.readFileSync(store.file, 'utf8'), '{broken', 'the damaged file is left as it was');
     }
-  } finally {
-    fs.renameSync = realRename;
-  }
+  });
   const after = fs.readdirSync(store.backupDir);
   assert.deepEqual(after, goodBackups, 'no corrupt copy added, no good backup pruned');
   for (const f of after) assert.doesNotThrow(() => JSON.parse(fs.readFileSync(path.join(store.backupDir, f), 'utf8')));
+  assert.deepEqual(damagedCopies(store.dir), []);
+  const freed = new Store(store.dir).load();
+  assert.equal(freed.saveBlocked, false, 'once a copy can be kept, saving resumes');
+  assert.equal(damagedCopies(store.dir).length, 1);
+  assert.ok(JSON.parse(fs.readFileSync(store.file, 'utf8')).notes.some((n) => n.id === a.id), 'recovered data written back');
+});
+
+test('a corrupt file that cannot be copied aside with no backup shows nothing and still saves nothing', () => {
+  const dir = tmpDir();
+  fs.writeFileSync(path.join(dir, 'notes.json'), '{broken', 'utf8');
+  withCopyAsideFailing(() => {
+    const s = new Store(dir).load();
+    assert.deepEqual(s.notes, []);
+    assert.equal(s.saveBlocked, true);
+    assert.throws(() => s.create({ title: 'x' }), /could not keep a copy/);
+  });
+  assert.equal(fs.readFileSync(path.join(dir, 'notes.json'), 'utf8'), '{broken');
+});
+
+for (const text of ['[]', '[{"title":"x"}]', '5', '"notes"', 'null', 'true', '{"notes":[]}x']) {
+  test('a notes file holding ' + text + ' instead of a library is kept aside and recovered from the backup', () => {
+    const { store, kept } = storeWithBackup();
+    fs.writeFileSync(store.file, text, 'utf8');
+    const recovered = new Store(store.dir).load();
+    assert.ok(recovered.loadError);
+    assert.equal(recovered.recoveredFromBackup, true);
+    assert.ok(recovered.get(kept.id), 'note from backup survives');
+    const copies = damagedCopies(store.dir);
+    assert.equal(copies.length, 1);
+    assert.equal(fs.readFileSync(path.join(store.dir, copies[0]), 'utf8'), text);
+    assert.ok(JSON.parse(fs.readFileSync(store.file, 'utf8')).notes.some((n) => n.id === kept.id), 'the library is written back');
+  });
+}
+
+test('a notes file holding no library and no backup is kept aside before the empty library is saved', () => {
+  const dir = tmpDir();
+  fs.writeFileSync(path.join(dir, 'notes.json'), '[{"title":"from another app"}]', 'utf8');
+  const s = new Store(dir).load();
+  assert.match(String(s.loadError.message), /no notes library/);
+  assert.deepEqual(s.notes, []);
+  assert.equal(fs.readFileSync(path.join(dir, damagedCopies(dir)[0]), 'utf8'), '[{"title":"from another app"}]');
+});
+
+const backupFiles = (store) => fs.readdirSync(store.backupDir).filter((f) => f.endsWith('.json')).sort();
+const H = require('../../src/shared/helpers.mts');
+const writeBackup = (store, at, name = 'notes-' + H.fileStamp(at) + '.json') => {
+  fs.mkdirSync(store.backupDir, { recursive: true });
+  fs.writeFileSync(path.join(store.backupDir, name), JSON.stringify({ notes: [] }));
+  return name;
+};
+
+test('the backup interval survives a relaunch', () => {
+  const { store, clock } = makeStore();
+  store.create({ title: 'first' });
+  assert.equal(backupFiles(store).length, 1);
+  for (let launch = 0; launch < 15; launch++) {
+    clock.tick(30 * 1000);
+    const relaunched = new Store(store.dir, { now: clock.now }).load();
+    relaunched.create({ title: 'launch ' + launch });
+  }
+  assert.equal(backupFiles(store).length, 1, 'relaunching inside ten minutes takes no new backup');
+  clock.tick(11 * 60 * 1000);
+  new Store(store.dir, { now: clock.now }).load().create({ title: 'later' });
+  assert.equal(backupFiles(store).length, 2, 'a relaunch after ten minutes backs up again');
+});
+
+test('crash-looping relaunches cannot rotate the good backups away', () => {
+  const { store, clock } = makeStore();
+  store.create({ title: 'seed' });
+  for (let i = 0; i < 12; i++) {
+    clock.tick(11 * 60 * 1000);
+    store.create({ title: 'n' + i });
+  }
+  const good = backupFiles(store);
+  assert.equal(good.length, 10);
+  for (let launch = 0; launch < 20; launch++) {
+    clock.tick(1000);
+    new Store(store.dir, { now: clock.now }).load().create({ title: 'loop ' + launch });
+  }
+  assert.deepEqual(backupFiles(store), good);
+});
+
+test('backups stamped in the future neither stop new backups nor outlive them', () => {
+  const { store, clock } = makeStore();
+  const future = [];
+  for (let i = 0; i < 10; i++) future.push(writeBackup(store, Date.UTC(2099, 0, 1 + i)));
+  clock.tick(1000);
+  const s = new Store(store.dir, { now: clock.now }).load();
+  s.create({ title: 'clock was set back' });
+  const after = backupFiles(store);
+  assert.equal(after.length, 10);
+  const written = after.filter((f) => !future.includes(f));
+  assert.deepEqual(written, ['notes-' + H.fileStamp(clock.now()) + '.json'], 'the new backup is kept');
+  assert.equal(after.filter((f) => future.includes(f)).length, 9, 'a future-stamped backup made room');
+});
+
+test('backups with names that are not stamps are pruned before dated ones', () => {
+  const { store, clock } = makeStore();
+  const dated = [];
+  for (let i = 0; i < 8; i++) dated.push(writeBackup(store, 1000 + i));
+  writeBackup(store, 0, 'notes-copy.json');
+  writeBackup(store, 0, 'old.json');
+  clock.tick(1000);
+  new Store(store.dir, { now: clock.now }).load().create({ title: 'x' });
+  const after = backupFiles(store);
+  assert.equal(after.length, 10);
+  assert.ok(!after.includes('notes-copy.json') || !after.includes('old.json'), 'one undated name made room');
+  for (const name of dated) assert.ok(after.includes(name), name + ' kept');
+});
+
+test('a clock set back during a session backs up again instead of waiting for the old time', () => {
+  let t = Date.UTC(2026, 11, 15);
+  const store = new Store(tmpDir(), { now: () => t }).load();
+  store.create({ title: 'a' });
+  assert.equal(backupFiles(store).length, 1);
+  t -= 24 * 60 * 60 * 1000;
+  store._maybeBackup();
+  assert.equal(backupFiles(store).length, 2);
+});
+
+test('the newest backup time ignores unreadable folders and names', () => {
+  const { store } = makeStore();
+  assert.equal(store._newestBackupAt(Date.now()), 0, 'no backup folder yet');
+  writeBackup(store, 0, 'notes-not-a-stamp.json');
+  writeBackup(store, 5000);
+  writeBackup(store, Date.UTC(2099, 0, 1));
+  assert.equal(store._newestBackupAt(10_000), 5000);
+  assert.equal(store._newestBackupAt(4999), 0);
 });
 
 test('backups are rate limited and capped', () => {

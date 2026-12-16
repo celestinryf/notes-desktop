@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const H = require('../../src/shared/helpers.mts');
+const { rng } = require('../helpers/rng');
 
 test('deriveTitle prefers explicit title, then first body line, then Untitled', () => {
   assert.equal(H.deriveTitle({ title: '  Groceries ', body: 'milk' }), 'Groceries');
@@ -327,4 +328,34 @@ test('fileNameOf takes the last segment of a path with either slash, and nothing
   assert.equal(H.fileNameOf(''), '');
   assert.equal(H.fileNameOf(null), '');
   assert.equal(H.fileNameOf(undefined), '');
+});
+
+const MAX_DATE_MS = 8.64e15;
+
+test('property: parseFileStamp reads back every time fileStamp writes (seeded, whole Date range)', () => {
+  const rand = rng(2026);
+  const times = [0, 1, -1, MAX_DATE_MS, -MAX_DATE_MS, Date.UTC(9999, 11, 31, 23, 59, 59, 999), Date.UTC(10000, 0, 1), Date.UTC(-1, 0, 1)];
+  for (let i = 0; i < 20000; i++) times.push(Math.round((rand() * 2 - 1) * MAX_DATE_MS));
+  for (let i = 0; i < 5000; i++) times.push(Math.round(rand() * Date.UTC(2100, 0, 1)));
+  for (const at of times) assert.equal(H.parseFileStamp(H.fileStamp(at)), at, H.fileStamp(at));
+});
+
+test('property: parseFileStamp never throws and only accepts text fileStamp would write (seeded, 20000 strings)', () => {
+  const rand = rng(77);
+  const alphabet = '0123456789-TZ+:.x';
+  for (let i = 0; i < 20000; i++) {
+    const base = H.fileStamp(Math.round((rand() * 2 - 1) * MAX_DATE_MS)).split('');
+    const edits = Math.floor(rand() * 3);
+    for (let e = 0; e < edits; e++) base[Math.floor(rand() * base.length)] = alphabet[Math.floor(rand() * alphabet.length)];
+    const text = base.join('');
+    const at = H.parseFileStamp(text);
+    if (at !== null) assert.equal(H.fileStamp(at), text);
+  }
+});
+
+test('parseFileStamp refuses names that are not stamps', () => {
+  for (const text of ['', 'notes', 'copy', '2026-12-15', '2026-12-15T10-20-30-123', '2026-12-15T10:20:30.123Z', '2026-13-01T00-00-00-000Z', '2026-02-30T00-00-00-000Z', '2026-12-15T24-00-00-000Z', '-000000-01-01T00-00-00-000Z', '+275761-01-01T00-00-00-000Z', ' 2026-12-15T10-20-30-123Z', '2026-12-15T10-20-30-123Z ']) {
+    assert.equal(H.parseFileStamp(text), null, JSON.stringify(text));
+  }
+  assert.equal(H.parseFileStamp('2026-12-15T10-20-30-123Z'), Date.UTC(2026, 11, 15, 10, 20, 30, 123));
 });
