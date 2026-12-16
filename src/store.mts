@@ -279,6 +279,10 @@ function removeIfPresent(file: string) {
   try { fs.rmSync(file, { force: true }); return true; } catch (_) { return false; }
 }
 
+function moveAside(from: string, to: string) {
+  try { fs.renameSync(from, to); return true; } catch (_) { return false; }
+}
+
 function copyToNewFile(from: string, target: string) {
   try { fs.copyFileSync(from, target, fs.constants.COPYFILE_EXCL); } catch (err) {
     if (err.code !== 'EEXIST') removeIfPresent(target);
@@ -760,7 +764,7 @@ class Store {
         raw = parsed.library;
       } else {
         this.loadError = parsed.error;
-        if (!this._hasDamagedCopy(base.text) && !copyAside(this.file, this.file + DAMAGED_COPY_INFIX + this.now())) {
+        if (!this._hasDamagedCopy() && !copyAside(this.file, this.file + DAMAGED_COPY_INFIX + this.now())) {
           this.damage = 'notKept';
           this.saveBlocked = true;
         }
@@ -858,7 +862,9 @@ class Store {
     const journal = parseJournal(read.text);
     if (!journal.header || !journal.journalId || !isRecord(raw) || raw.journalId !== journal.journalId) {
       if (!journal.records.length) return raw;
-      try { fs.renameSync(this.journalFile, this.journalFile + STALE_JOURNAL_INFIX + this.now()); } catch (_) {  }
+      const staleCopy = this.journalFile + STALE_JOURNAL_INFIX + this.now();
+      if (this.recoveredFromBackup) copyAside(this.journalFile, staleCopy);
+      else moveAside(this.journalFile, staleCopy);
       if (!this.recoveredFromBackup || !isRecord(raw) || !journal.header || !isFiniteNumber(journal.header.baseMtime) || !isFiniteNumber(raw.savedAt) || journal.header.baseMtime <= raw.savedAt) return raw;
       this.journalRecords = journal.records.length;
       return replayJournal(raw, journal.records, true, this.touched);
@@ -880,13 +886,18 @@ class Store {
     return SAVE_PAUSED[this.damage ?? 'unreadable'];
   }
 
-  _hasDamagedCopy(text: string) {
+  _hasDamagedCopy() {
+    let damaged: Buffer;
     let names: string[];
-    try { names = fs.readdirSync(this.dir); } catch (_) { return false; }
+    try {
+      damaged = fs.readFileSync(this.file);
+      names = fs.readdirSync(this.dir);
+    } catch (_) { return false; }
     const prefix = path.basename(this.file) + DAMAGED_COPY_INFIX;
     return names.some((name) => {
       if (!name.startsWith(prefix)) return false;
-      try { return fs.readFileSync(path.join(this.dir, name), 'utf8') === text; } catch (_) { return false; }
+      const copy = path.join(this.dir, name);
+      try { return fs.statSync(copy).size === damaged.length && fs.readFileSync(copy).equals(damaged); } catch (_) { return false; }
     });
   }
 

@@ -504,6 +504,39 @@ test('a damaged file that cannot be replaced pauses saving, says why, and is cop
   assert.equal(damagedCopies(store.dir).length, 1);
 });
 
+test('damaged files that decode to the same text but differ in bytes are each kept', () => {
+  const dir = tmpDir();
+  const earlier = path.join(dir, 'notes.json.corrupt-1');
+  fs.writeFileSync(earlier, Buffer.from([0x7b, 0x80]));
+  fs.writeFileSync(path.join(dir, 'notes.json'), Buffer.from([0x7b, 0x81]));
+  assert.equal(fs.readFileSync(earlier, 'utf8'), fs.readFileSync(path.join(dir, 'notes.json'), 'utf8'), 'both decode to the same text');
+  new Store(dir, { now: () => Date.UTC(2026, 11, 15) }).load();
+  const copies = damagedCopies(dir).map((name) => fs.readFileSync(path.join(dir, name)));
+  assert.equal(copies.length, 2);
+  assert.ok(copies.some((bytes) => bytes.equals(Buffer.from([0x7b, 0x81]))), 'the new damaged bytes are kept');
+});
+
+test('edits in the journal survive a recovery that cannot replace the damaged file, and land once it can', () => {
+  const { store, clock } = storeWithBackup();
+  clock.tick(60 * 1000);
+  store.create({ title: 'forces a compaction', body: 'x'.repeat(2 * 1024 * 1024) });
+  clock.tick(60 * 1000);
+  const fromJournal = store.create({ title: 'only in the journal' });
+  assert.ok(fs.readFileSync(store.journalFile, 'utf8').includes(fromJournal.id), 'the last edit sits in the journal');
+  fs.writeFileSync(store.file, '{damaged', 'utf8');
+  withLibraryUnreplaceable(store.file, () => {
+    for (let launch = 0; launch < 2; launch++) {
+      const s = new Store(store.dir, { now: clock.now }).load();
+      assert.equal(s.damage, 'notReplaced');
+      assert.ok(s.get(fromJournal.id), 'the journal edit is shown on launch ' + launch);
+    }
+  });
+  const freed = new Store(store.dir, { now: clock.now }).load();
+  assert.equal(freed.saveBlocked, false);
+  assert.ok(freed.get(fromJournal.id));
+  assert.ok(JSON.parse(fs.readFileSync(store.file, 'utf8')).notes.some((n) => n.id === fromJournal.id), 'and is saved into notes.json');
+});
+
 test('a damaged copy never overwrites an earlier damaged copy with the same time', () => {
   const dir = tmpDir();
   const at = Date.UTC(2026, 11, 15);
