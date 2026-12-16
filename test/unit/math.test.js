@@ -428,16 +428,20 @@ test('a dollar with no closer is not retried from inside, as in Pandoc', () => {
 test('escapeMathOpeners on a long run of dollars grows in step with its length, with and without code spans', () => {
   const dollars = (n) => 'x`$$`' + '$'.repeat(n) + 'a$';
   const ends = new Map([[1, 5]]);
+  const millisecondsOf = (s, atomEnd) => {
+    const started = process.hrtime.bigint();
+    M.escapeMathOpeners(s, atomEnd);
+    return Number(process.hrtime.bigint() - started) / 1e6;
+  };
   for (const atomEnd of [undefined, (at) => ends.get(at) ?? -1]) {
-    M.escapeMathOpeners(dollars(2000), atomEnd);
-    const bestOf = (s) => Math.min(...Array.from({ length: 5 }, () => {
-      const started = process.hrtime.bigint();
-      M.escapeMathOpeners(s, atomEnd);
-      return Number(process.hrtime.bigint() - started) / 1e6;
-    }));
-    const ratio = bestOf(dollars(32000)) / bestOf(dollars(2000));
-    assert.ok(ratio < 64, 'sixteen times the dollars took ' + ratio.toFixed(1) + ' times as long');
-    assert.equal(M.hasMath(M.escapeMathOpeners(dollars(32000), atomEnd)), false);
+    const small = dollars(4000);
+    const large = dollars(64000);
+    M.escapeMathOpeners(small, atomEnd);
+    M.escapeMathOpeners(large, atomEnd);
+    const ratios = Array.from({ length: 9 }, () => millisecondsOf(large, atomEnd) / millisecondsOf(small, atomEnd));
+    const median = ratios.slice().sort((x, y) => x - y)[Math.floor(ratios.length / 2)];
+    assert.ok(median < 64, 'sixteen times the dollars took ' + median.toFixed(1) + ' times as long, the median of ' + ratios.length + ' paired runs');
+    assert.equal(M.hasMath(M.escapeMathOpeners(large, atomEnd)), false);
   }
 });
 

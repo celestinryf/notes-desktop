@@ -25,21 +25,27 @@ jobs:
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
+        timeout-minutes: 10
+      - run: pnpm build
+      - name: Tracked bundles match the source
+        shell: bash
+        run: git diff --exit-code --stat -- src/renderer/vendor
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Unit tests on Node 24, the version Electron 44 bundles
+        run: pnpm test
         timeout-minutes: 10
       - name: List the processes still running after a failed or stuck test run
         if: failure() && runner.os != 'Windows'
         run: |
           ps -axww -o pid,ppid,pgid,stat,etime,command | grep -E "^ *PID|[n]ode"
           if [ "$RUNNER_OS" = macOS ]; then for p in $(pgrep -f "[n]ode"); do echo "== sample $p"; sample "$p" 3 2>/dev/null | sed -n "/^Call graph:/,/^Total number in stack/p"; done; fi
-      - run: pnpm build
-      - name: Tracked bundles match the source
-        shell: bash
-        run: git diff --exit-code --stat -- src/renderer/vendor
 
   ui:
     strategy:
@@ -53,7 +59,7 @@ jobs:
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: UI suite
@@ -100,7 +106,7 @@ jobs:
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Screens of this branch on macOS

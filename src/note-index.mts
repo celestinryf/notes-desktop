@@ -152,26 +152,31 @@ class NoteIndex {
 
   static _prepare(db: DatabaseSync): Record<string, StatementSync> {
     const p = (sql: string) => db.prepare(sql);
+    const w = (sql: string) => {
+      const statement = db.prepare(sql);
+      statement.setReadBigInts(true);
+      return statement;
+    };
     return {
       noteById: p('SELECT rid, hash FROM notes WHERE id = ?'),
-      addNote: p('INSERT INTO notes (id, hash) VALUES (?, ?)'),
-      setHash: p('UPDATE notes SET hash = ? WHERE rid = ?'),
-      dropNote: p('DELETE FROM notes WHERE rid = ?'),
+      addNote: w('INSERT INTO notes (id, hash) VALUES (?, ?)'),
+      setHash: w('UPDATE notes SET hash = ? WHERE rid = ?'),
+      dropNote: w('DELETE FROM notes WHERE rid = ?'),
       allNotes: p('SELECT rid, id FROM notes'),
-      addGrams: p('INSERT INTO grams (rowid, doc) VALUES (?, ?)'),
-      dropGrams: p('DELETE FROM grams WHERE rowid = ?'),
-      addLink: p('INSERT INTO links (rid, tail) VALUES (?, ?)'),
-      dropLinks: p('DELETE FROM links WHERE rid = ?'),
-      addLeaf: p('INSERT INTO leaves (rid, leaf) VALUES (?, ?)'),
-      dropLeaves: p('DELETE FROM leaves WHERE rid = ?'),
+      addGrams: w('INSERT INTO grams (rowid, doc) VALUES (?, ?)'),
+      dropGrams: w('DELETE FROM grams WHERE rowid = ?'),
+      addLink: w('INSERT INTO links (rid, tail) VALUES (?, ?)'),
+      dropLinks: w('DELETE FROM links WHERE rid = ?'),
+      addLeaf: w('INSERT INTO leaves (rid, leaf) VALUES (?, ?)'),
+      dropLeaves: w('DELETE FROM leaves WHERE rid = ?'),
       leafLinks: p('SELECT n.id AS id FROM leaves l JOIN notes n ON n.rid = l.rid WHERE l.leaf = ?'),
       match: p('SELECT n.id AS id FROM grams JOIN notes n ON n.rid = grams.rowid WHERE grams MATCH ?'),
       linksFrom: p('SELECT n.id AS id, l.tail AS tail FROM links l JOIN notes n ON n.rid = l.rid WHERE l.tail >= ? ORDER BY l.tail'),
       count: p('SELECT count(*) AS n FROM notes'),
       notesWith: p('SELECT doc FROM temp.vocab WHERE term = ?'),
-      setMeta: p('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)'),
+      setMeta: w('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)'),
       getMeta: p('SELECT value FROM meta WHERE key = ?'),
-      clearMeta: p('DELETE FROM meta WHERE key = ?'),
+      clearMeta: w('DELETE FROM meta WHERE key = ?'),
     };
   }
 

@@ -199,3 +199,14 @@ test('incoming links follow the substring rule for any id, in any case, and igno
   assert.equal(index.incoming('x'.repeat(200)), null, 'ids longer than a stored link fall back to a scan');
   index.close();
 });
+
+test('replacing indexed notes with long bodies never fails on SQLite row ids too large for a JavaScript number', () => {
+  const store = makeStore();
+  const index = indexFor(store);
+  const words = ['garden', 'birds', 'zebra', 'people', 'world', 'naive', 'smile', 'istanbul'];
+  const body = (round, n) => Array.from({ length: 30 }, (_, k) => words[(round * 7 + n * 3 + k) % words.length] + ((round * 13 + n * 5 + k) % 50)).join(' ');
+  const ids = Array.from({ length: 40 }, (_, n) => store.create({ title: '', body: body(0, n) }).id);
+  for (let round = 1; round <= 5; round++) ids.forEach((id, n) => store.update(id, { body: body(round, n) }));
+  assert.equal(index.size(), ids.length);
+  index.close();
+});
