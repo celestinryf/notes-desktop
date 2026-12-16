@@ -40,6 +40,12 @@ jobs:
       - name: Tracked bundles match the source
         shell: bash
         run: git diff --exit-code --stat -- src/renderer/vendor
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Unit tests on Node 24, the version Electron 44 bundles
+        run: pnpm test
+        timeout-minutes: 10
 
   ui:
     strategy:
