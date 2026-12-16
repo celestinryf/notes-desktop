@@ -272,7 +272,12 @@ function parseLibrary(text: string): { library: Record<string, unknown>; error: 
 }
 
 function copyAside(from: string, to: string) {
-  try { retryWhileBusy(() => fs.copyFileSync(from, to)); return true; } catch (_) { return false; }
+  for (let n = 0; n < 100; n++) {
+    try { retryWhileBusy(() => fs.copyFileSync(from, n ? to + '-' + n : to, fs.constants.COPYFILE_EXCL)); return true; } catch (err) {
+      if (err.code !== 'EEXIST') return false;
+    }
+  }
+  return false;
 }
 
 function backupStamp(name: string) {
@@ -809,13 +814,12 @@ class Store {
   }
 
   _loadNewestBackup(): unknown {
-    try {
-      const files = fs.readdirSync(this.backupDir).filter((f) => f.endsWith('.json')).sort().reverse();
-      for (const f of files) {
-        const doc = parseLine(fs.readFileSync(path.join(this.backupDir, f), 'utf8'));
-        if (isRecord(doc)) return doc;
-      }
-    } catch (_) {  }
+    for (const f of this._backupsOldestFirst(this.now()).reverse()) {
+      let text: string;
+      try { text = fs.readFileSync(path.join(this.backupDir, f), 'utf8'); } catch (_) { continue; }
+      const doc = parseLine(text);
+      if (isRecord(doc)) return doc;
+    }
     return null;
   }
 
@@ -1131,7 +1135,12 @@ class Store {
     return this._backupNames().reduce((newest, name) => {
       const at = backupStamp(name);
       return at !== null && at <= now && at > newest ? at : newest;
-    }, 0);
+    }, Number.NEGATIVE_INFINITY);
+  }
+
+  _backupsOldestFirst(now: number) {
+    const keepRank = (name: string) => { const at = backupStamp(name); return at !== null && at <= now ? at : Number.MIN_SAFE_INTEGER; };
+    return this._backupNames().sort((a, b) => keepRank(a) - keepRank(b));
   }
 
   _backup(write: (target: string) => void) {
@@ -1146,8 +1155,7 @@ class Store {
   }
 
   _pruneBackups(written: string, now: number) {
-    const keepRank = (name: string) => { const at = backupStamp(name); return at !== null && at <= now ? at : Number.MIN_SAFE_INTEGER; };
-    const others = this._backupNames().filter((f) => f !== written).sort((a, b) => keepRank(a) - keepRank(b));
+    const others = this._backupsOldestFirst(now).filter((f) => f !== written);
     for (const doomed of others.slice(0, Math.max(0, others.length + 1 - MAX_BACKUPS))) {
       try { fs.unlinkSync(path.join(this.backupDir, doomed)); } catch (_) { break; }
     }

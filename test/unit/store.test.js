@@ -329,12 +329,47 @@ test('a clock set back during a session backs up again instead of waiting for th
 
 test('the newest backup time ignores unreadable folders and names', () => {
   const { store } = makeStore();
-  assert.equal(store._newestBackupAt(Date.now()), 0, 'no backup folder yet');
+  assert.equal(store._newestBackupAt(Date.now()), Number.NEGATIVE_INFINITY, 'no backup folder yet');
   writeBackup(store, 0, 'notes-not-a-stamp.json');
   writeBackup(store, 5000);
   writeBackup(store, Date.UTC(2099, 0, 1));
   assert.equal(store._newestBackupAt(10_000), 5000);
-  assert.equal(store._newestBackupAt(4999), 0);
+  assert.equal(store._newestBackupAt(4999), Number.NEGATIVE_INFINITY);
+});
+
+test('a clock inside the first ten minutes of 1970 still takes the first backup', () => {
+  const store = new Store(tmpDir(), { now: () => 1000 }).load();
+  store.create({ title: 'a' });
+  assert.equal(backupFiles(store).length, 1);
+});
+
+test('recovery takes the newest dated backup, not a future-dated or undated name that sorts later', () => {
+  const { store, kept } = storeWithBackup();
+  writeBackup(store, Date.UTC(2099, 0, 1));
+  writeBackup(store, 0, 'notes-copy.json');
+  fs.writeFileSync(store.file, '{broken', 'utf8');
+  const recovered = new Store(store.dir).load();
+  assert.ok(recovered.get(kept.id), 'the dated backup with the note wins');
+});
+
+test('an unreadable newest backup does not stop recovery from the next one', () => {
+  const { store, kept } = storeWithBackup();
+  fs.mkdirSync(path.join(store.backupDir, 'notes-' + H.fileStamp(Date.now() - 1000) + '.json'));
+  fs.writeFileSync(store.file, '{broken', 'utf8');
+  const recovered = new Store(store.dir).load();
+  assert.ok(recovered.get(kept.id));
+});
+
+test('a damaged copy never overwrites an earlier damaged copy with the same time', () => {
+  const dir = tmpDir();
+  const at = Date.UTC(2026, 11, 15);
+  const earlier = path.join(dir, 'notes.json.corrupt-' + at);
+  fs.writeFileSync(earlier, '{earlier damage', 'utf8');
+  fs.writeFileSync(path.join(dir, 'notes.json'), '{later damage', 'utf8');
+  const s = new Store(dir, { now: () => at }).load();
+  assert.equal(s.damagedNotKept, false);
+  assert.equal(fs.readFileSync(earlier, 'utf8'), '{earlier damage');
+  assert.equal(fs.readFileSync(earlier + '-1', 'utf8'), '{later damage');
 });
 
 test('backups are rate limited and capped', () => {
