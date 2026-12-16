@@ -31,11 +31,6 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
         timeout-minutes: 10
-      - name: List the processes still running after a failed or stuck test run
-        if: failure() && runner.os != 'Windows'
-        run: |
-          ps -axww -o pid,ppid,pgid,stat,etime,command | grep -E "^ *PID|[n]ode"
-          if [ "$RUNNER_OS" = macOS ]; then for p in $(pgrep -f "[n]ode"); do echo "== sample $p"; sample "$p" 3 2>/dev/null | sed -n "/^Call graph:/,/^Total number in stack/p"; done; fi
       - run: pnpm build
       - name: Tracked bundles match the source
         shell: bash
@@ -46,6 +41,11 @@ jobs:
       - name: Unit tests on Node 24, the version Electron 44 bundles
         run: pnpm test
         timeout-minutes: 10
+      - name: List the processes still running after a failed or stuck test run
+        if: failure() && runner.os != 'Windows'
+        run: |
+          ps -axww -o pid,ppid,pgid,stat,etime,command | grep -E "^ *PID|[n]ode"
+          if [ "$RUNNER_OS" = macOS ]; then for p in $(pgrep -f "[n]ode"); do echo "== sample $p"; sample "$p" 3 2>/dev/null | sed -n "/^Call graph:/,/^Total number in stack/p"; done; fi
 
   ui:
     strategy:
