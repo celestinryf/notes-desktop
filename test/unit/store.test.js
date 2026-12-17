@@ -2,7 +2,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { Store, DEFAULT_SETTINGS, sanitizeSettings } = require('../../src/store.mts');
 
@@ -588,7 +587,7 @@ test('when the damaged file cannot be copied aside, the journal edits are still 
 });
 
 test('the journal copy a recovery relies on survives the pruning in that same save, however old it is', () => {
-  const { store, clock, fromJournal } = storeWithJournalOnlyEdit();
+  const { store, fromJournal } = storeWithJournalOnlyEdit();
   const oldCopy = store.journalFile + '.stale-' + (Date.now() - 400 * 24 * 60 * 60 * 1000);
   fs.copyFileSync(store.journalFile, oldCopy);
   for (let i = 1; i <= 3; i++) fs.writeFileSync(store.journalFile + '.stale-' + (Date.now() + i), 'other ' + i);

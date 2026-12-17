@@ -1,7 +1,6 @@
 'use strict';
 const { execFileSync } = require('child_process');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const assert = require('node:assert/strict');
 const { _electron: electron } = require('playwright-core');

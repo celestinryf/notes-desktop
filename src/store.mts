@@ -94,7 +94,6 @@ const EDITOR_WIDTH = { min: 480, max: 1600 };
 type NoteInput = Partial<Omit<Note, 'tags'>> & { tags?: string[] | string };
 type NoteUpdate = NoteInput & { force?: boolean };
 type LinkOptions = { title?: string; tags?: string[] | string; folderId?: string | null };
-type FileText = Awaited<ReturnType<typeof F.readNoteText>>;
 
 const FILE_KINDS: readonly string[] = ['text', 'pdf', 'docx', 'sheet', 'image', 'binary'];
 
@@ -460,7 +459,7 @@ async function readVaultTree(root: string, known: Map<string, Note>): Promise<Di
   const found: FoundFile[] = [];
   let seen = 0;
   const walk = async (dir: string, dirKey: string) => {
-    let entries: fs.Dirent[] = [];
+    let entries: fs.Dirent[];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
     for (const e of entries) {
       if (++seen % SCAN_YIELD_EVERY === 0) await yieldToLoop();
@@ -1144,7 +1143,7 @@ class Store {
   }
 
   _removeSetAsideCopies(keep: number) {
-    let names: string[] = [];
+    let names: string[];
     try { names = fs.readdirSync(this.dir); } catch (_) { return; }
     const now = this.now();
     for (const prefix of [path.basename(this.journalFile) + STALE_JOURNAL_INFIX, path.basename(this.file) + OUTSIDE_COPY_INFIX]) {

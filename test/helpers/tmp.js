@@ -12,7 +12,7 @@ function tmpDir(prefix) {
 }
 
 function makeWritable(dir) {
-  let entries = [];
+  let entries;
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
   for (const e of entries) {
     const p = path.join(dir, e.name);

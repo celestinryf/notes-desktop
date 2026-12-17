@@ -67,7 +67,7 @@ export function createFileVersions(root: string, keep = KEEP_FILE_VERSIONS) {
 
   function list(file: string): FileVersion[] {
     const dir = dirFor(file);
-    let names: string[] = [];
+    let names: string[];
     try { names = fs.readdirSync(dir); } catch (_) { return []; }
     const versions: FileVersion[] = [];
     for (const name of names) {

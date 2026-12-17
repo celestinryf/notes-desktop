@@ -1,6 +1,6 @@
 import { Editor, InputRule, Mark, Node as TiptapNode, type Range as TextRange } from '@tiptap/core';
 import type { MarkdownSerializerState } from '@tiptap/pm/markdown';
-import type { Node as PMNode, NodeType, ResolvedPos } from '@tiptap/pm/model';
+import type { Node as PMNode, ResolvedPos } from '@tiptap/pm/model';
 import { NodeSelection, TextSelection, type Transaction } from '@tiptap/pm/state';
 import { closeHistory } from '@tiptap/pm/history';
 import type MarkdownIt from 'markdown-it';

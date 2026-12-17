@@ -122,7 +122,7 @@ export function createCompileControls({ api, flushSave, openFile, showOutput, re
   async function showLineInPdf() {
     const n = state.current;
     if (!isTex(n)) return;
-    let box: TexBox | null = null;
+    let box: TexBox | null;
     try { box = await api.tex.forward(n.id, caretLine()); } catch (_) { box = null; }
     if (!box) { toast(resultOf(n) ? 'The PDF has no place for this line. Compile again to bring it up to date.' : keyText('Compile first (Ctrl+Enter), then this line can be found in the PDF.')); return; }
     await revealInPdf(box);

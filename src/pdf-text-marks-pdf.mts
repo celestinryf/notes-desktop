@@ -46,7 +46,7 @@ export function liftTextMarks(doc: PDFDocument): PdfTextMark[] {
       const dict = doc.context.lookup(ref);
       if (!(dict instanceof PDFDict) || !dict.has(KEY)) continue;
       const raw = decodeText(dict.get(KEY));
-      let parsed: unknown = null;
+      let parsed: unknown;
       try { parsed = raw === null ? null : JSON.parse(raw); } catch (_) { parsed = null; }
       const mark = parsePdfTextMark(parsed);
       if (!mark || marks.length >= MAX_PDF_TEXT_MARKS) continue;

@@ -162,7 +162,7 @@ test('a note in the notes folder splits into a book of page files, and the split
   const r = store.splitIntoBook(n.id, {});
   assert.equal(r.originalTrashed, true);
   assert.ok(has('Guide', 'One.md') && has('Guide', 'Two.md'));
-  assert.match(read('Guide', 'One.md'), /^---\ntags:\n  - doc\n---\n/);
+  assert.match(read('Guide', 'One.md'), /^---\ntags:\n {2}- doc\n---\n/);
   assert.ok(has('.trash', 'Guide.md') && !has('Guide.md'));
   assert.equal(r.folder.parentId, null);
   store.undoSplit(r.folder.id, r.pageIds, n.id);
@@ -187,7 +187,7 @@ test('duplicating a note gives a titled copy, and a linked file can sit in a fol
 });
 
 test('review fixes: an outside edit blocks undoing a split; an explicit retitle to a shorter name works; names read back as before', async () => {
-  const { store, dir, has, home } = homeStore();
+  const { store, has, home } = homeStore();
   const n = store.create({ title: 'Book', body: '# Book\n## One\nfirst\n## Two\nsecond\n' });
   const r = store.splitIntoBook(n.id, {});
   const page = store.get(r.pageIds[0]);

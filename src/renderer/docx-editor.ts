@@ -123,7 +123,7 @@ export const NotesDocxEditor = (function () {
       reset();
       const zip = await DV.JSZip.loadAsync(bytes);
       const part = zip.file('word/document.xml');
-      let block: string | null = null, display = bytes, nextScan: ReturnType<typeof X.scanDocument> | null = null, nextXml = '';
+      let block: string | null, display = bytes, nextScan: ReturnType<typeof X.scanDocument> | null = null, nextXml = '';
       if (!part) block = 'it has no main document part';
       else {
         nextXml = await part.async('string');

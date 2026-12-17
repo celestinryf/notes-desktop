@@ -151,7 +151,7 @@ class LiveShare {
       const patch: { title?: string, body?: string } = {};
       if (typeof data.title === 'string') patch.title = data.title.slice(0, 2000);
       if (typeof data.body === 'string') patch.body = data.body.slice(0, MAX_BODY);
-      try { this.store.update(noteId, patch); } catch (err) { res.statusCode = 409; res.end('The host could not apply that change.'); return; }
+      try { this.store.update(noteId, patch); } catch (_) { res.statusCode = 409; res.end('The host could not apply that change.'); return; }
       session.version++;
       this.onRemote(noteId, { title: patch.title, body: patch.body, from: String(data.clientId || 'guest') });
       this._broadcast(session, noteId, data.clientId);
