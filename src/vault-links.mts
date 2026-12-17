@@ -32,7 +32,7 @@ function linksOf(note: Note) {
 }
 
 const endsAt = (rel: string, name: string) => rel === name || rel.endsWith('/' + name);
-const ENCODABLE_RUN = /[^\s!-\/:-@\[-`{-~]+/g;
+const ENCODABLE_RUN = /[^\s!-/:-@[-`{-~]+/g;
 
 class VaultLinker {
   root: string;

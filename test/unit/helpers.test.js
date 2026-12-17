@@ -230,7 +230,7 @@ test('plainTextFromMarkdown keeps the words and drops the markup', () => {
   assert.ok(t.includes('quoted'));
   assert.ok(t.includes('code block omitted'));
   assert.ok(!t.includes('ignored();'));
-  assert.ok(!/[#*_`|>\[\]]/.test(t), 'no markup left: ' + t);
+  assert.ok(!/[#*_`|>[\]]/.test(t), 'no markup left: ' + t);
   assert.ok(t.endsWith('fish & chips'));
 });
 

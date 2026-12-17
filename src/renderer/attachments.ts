@@ -42,7 +42,7 @@ export function createAttachments({ api, flushSave, refresh }: AttachmentsDeps) 
       if (ta.readOnly) return;
       const at = typeof ta.selectionStart === 'number' ? ta.selectionStart : ta.value.length;
       const end = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : at;
-      const md = '[' + text.replace(/[\[\]]/g, '') + '](' + href + ')';
+      const md = '[' + text.replace(/[[\]]/g, '') + '](' + href + ')';
       const before = ta.value.slice(0, at), after = ta.value.slice(end);
       const sep = before && !/\s$/.test(before) ? ' ' : '';
       ta.value = before + sep + md + ' ' + after;
