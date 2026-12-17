@@ -299,7 +299,8 @@ function withFormatting(rPr: string, set: Fmt, W: string) {
   if (set.i !== undefined) want.push(['i', set.i ? '<' + W + ':i/>' : '<' + W + ':i ' + W + ':val="0"/>']);
   if (set.u !== undefined) want.push(['u', '<' + W + ':u ' + W + ':val="' + (set.u ? 'single' : 'none') + '"/>']);
   if (!want.length) return rPr;
-  let open = '<' + W + ':rPr>', close = '</' + W + ':rPr>';
+  let open = '<' + W + ':rPr>';
+  const close = '</' + W + ':rPr>';
   let kids: { name: string, xml: string }[] = [];
   if (rPr) {
     const node = parseNodes(rPr, 0, rPr.length)[0];
