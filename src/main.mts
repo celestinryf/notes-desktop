@@ -24,6 +24,9 @@ import { fileManagerName, isMacPlatform, systemBinOf } from './shared/primary-ke
 import * as convert from './convert.mts';
 import { runWorker } from './run-worker.mts';
 import * as crafts from './craft-host.mts';
+import { noteRowOf, startControl } from './control.mts';
+import type { ControlHost, ControlServer } from './control.mts';
+import { createLeaveGuard } from './leave-guard.mts';
 import * as pages from './page-host.mts';
 import { createCraftTrace } from './craft-trace.mts';
 import { ReminderScheduler } from './reminders.mts';
@@ -76,6 +79,7 @@ function releaseSource(): { client: ReleaseClient; installsInPlace: boolean } {
   return { client: macReleaseClient(autoUpdater, installer), installsInPlace: true };
 }
 const UPDATE_FIRST_CHECK_MS = 30 * 1000;
+const RESTART_REPLY_GRACE_MS = 200;
 const UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
 const UPDATE_QUIET_MS = 60 * 1000;
 const UPDATE_RETRY_MS = 60 * 1000;
@@ -203,6 +207,7 @@ function main() {
   let update: UpdateCheck | null = null;
   let updateChecking: Promise<UpdateCheck> | null = null;
   let updateApplying: Promise<{ ok: boolean; error: string | null }> | null = null;
+  let updateRunning = false;
   let updateStatusPending = false;
   const updateNotices: string[] = [];
   let lastVisibleAt = Date.now();
@@ -279,12 +284,17 @@ function main() {
     clearTimeout(updateRetryTimer);
     const target = pendingUpdate();
     if (!UPDATES || updateApplying || quitting || !target || (release && !release.installsInPlace)) return;
+    if (leaveGuard.leaving()) { retryRelaunchLater(); return; }
     if (updateRelaunchBlockedBy(target)) retryRelaunchLater();
     else applyUpdate({ visible: false, auto: true }).catch(() => {});
   }
 
   function applyUpdate(opts: { visible: boolean; auto?: boolean }): Promise<{ ok: boolean; error: string | null }> {
-    if (!updateApplying) updateApplying = launchUpdate(opts).then((res) => { if (!res.ok) updateApplying = null; return res; });
+    if (leaveGuard.restarting()) return Promise.resolve({ ok: false, error: 'Notes is restarting.' });
+    if (!updateApplying) {
+      updateRunning = true;
+      updateApplying = launchUpdate(opts).then((res) => { if (!res.ok) updateApplying = null; return res; }, (err) => { updateApplying = null; throw err; }).finally(() => { updateRunning = false; });
+    }
     return updateApplying;
   }
 
@@ -658,6 +668,46 @@ function main() {
     if (win && !win.isDestroyed()) win.webContents.send('settings:changed', store.getSettings());
     stickies.broadcast('settings:changed', store.getSettings());
   }
+
+  const windowIsShown = () => !!win && !win.isDestroyed() && win.isVisible();
+  let control: ControlServer | null = null;
+  const leaveGuard = createLeaveGuard(() => quitting || updateRunning);
+  function tellUser(text: string) {
+    if (win && !win.isDestroyed() && win.isVisible()) { win.webContents.send('app:notice', text); return; }
+    if (process.env.NOTES_APP_DRY_NOTIFY === '1' || !Notification.isSupported()) return;
+    new Notification({ title: 'Notes', body: text, icon: iconImage() }).show();
+  }
+  const controlHost: ControlHost = {
+    status: () => ({ version: app.getVersion(), notes: store.notes.length, historyEnabled: store.settings.gitEnabled, historyRemote: store.settings.gitRemote }),
+    notes: () => store.notes.map(noteRowOf),
+    setKeepOut: (id, on) => { store.setKeepOutOfHistory(id, on); fanReloaded({ reason: 'control', id }); },
+    update: async () => {
+      const finished = leaveGuard.beginUpdate();
+      if (!finished) return { ok: false, error: 'Notes is already restarting or updating.', restarting: false };
+      try {
+        if (release) await refreshAnyUpdate();
+        const result = await applyUpdate({ visible: windowIsShown() });
+        return { ok: result.ok, error: result.error, restarting: result.ok && quitting };
+      } finally {
+        finished();
+      }
+    },
+    restart: () => {
+      if (leaveGuard.leaving()) return { ok: false, error: 'Notes is already restarting or updating.' };
+      app.relaunch({ args: (app.isPackaged ? [] : [APP_ROOT]).concat(windowIsShown() ? [] : ['--hidden']) });
+      leaveGuard.markRestarting();
+      setTimeout(() => { quitting = true; app.quit(); }, RESTART_REPLY_GRACE_MS);
+      return { ok: true, error: null };
+    },
+    getRemote: () => store.settings.gitRemote,
+    setRemote: async (url) => {
+      const before = store.getSettings();
+      store.setSettings({ gitRemote: url });
+      await applySettingsEffects(before);
+      broadcastSettings();
+      tellUser(url ? 'An agent set the history remote to ' + url : 'An agent cleared the history remote.');
+    },
+  };
 
   let craftsReady: Record<string, boolean> = {};
   function info() {
@@ -1922,6 +1972,7 @@ function main() {
 
   app.on('before-quit', (e) => {
     quitting = true;
+    if (control) control.retire();
     if (quitPrepared) return;
     quitPrepared = true;
     e.preventDefault();
@@ -1931,7 +1982,7 @@ function main() {
       .catch(() => {})
       .finally(() => { flushStore(); searchIndex.stop(); reminders.stop(); if (botChild) killTree(botChild); for (const s of live.sessions.values()) { if (s.role === 'host') { try { s.server?.close(); } catch (_) {  } } } vaults.closeAll(); stickies.closeAll(); app.quit(); });
   });
-  app.on('will-quit', () => { stopAllCompiles(); globalShortcut.unregisterAll(); searchIndex.stop(); writeRuntime({ visible: false, exiting: true }); });
+  app.on('will-quit', () => { if (control) control.close(); stopAllCompiles(); globalShortcut.unregisterAll(); searchIndex.stop(); writeRuntime({ visible: false, exiting: true }); });
   app.on('window-all-closed', () => {  });
   app.on('activate', showWindow);
 
@@ -1972,5 +2023,6 @@ function main() {
       setInterval(() => { checkForUpdate('when-behind').catch(() => {}); }, UPDATE_EVERY_MS);
     }
     live.restore().catch((err) => console.error('[live] restore failed', err));
+    if (process.env.NOTES_APP_NO_CONTROL !== '1') startControl({ dataDir: DATA_DIR, host: controlHost, version: app.getVersion() }).then((started) => { control = started; if (quitting) started.close(); }, (err) => console.error('[control] start failed', err));
   });
 }

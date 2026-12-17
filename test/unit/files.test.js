@@ -162,3 +162,58 @@ test('discoverAgentFiles finds global and per-project instruction files and labe
   assert.ok(labels.includes('CLAUDE.md — proj/.claude'));
   assert.ok(!found.some((f) => f.filePath.includes('node_modules')));
 });
+
+test('discoverAgentFiles tells hard links apart by exact file id, so two different files whose rounded ids collide are not called the same file', () => {
+  const home = tmp();
+  const claude = path.join(home, '.claude');
+  fs.mkdirSync(claude, { recursive: true });
+  fs.writeFileSync(path.join(claude, 'CLAUDE.md'), 'global');
+  fs.writeFileSync(path.join(claude, 'AGENTS.md'), 'a different file');
+  fs.mkdirSync(path.join(home, 'proj'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'proj', 'CLAUDE.md'), 'p');
+  fs.writeFileSync(path.join(home, 'proj', 'AGENTS.md'), 'different');
+  const exactStat = fs.statSync;
+  fs.statSync = (target, options) => {
+    const stat = exactStat.call(fs, target, options);
+    return options && options.bigint ? stat : new Proxy(stat, { get: (object, key) => (key === 'ino' ? 4503599627370496 : Reflect.get(object, key)) });
+  };
+  let labels;
+  try {
+    labels = F.discoverAgentFiles({ home }).map((f) => f.label);
+  } finally {
+    fs.statSync = exactStat;
+  }
+  assert.ok(labels.includes('AGENTS.md — global'), labels.join(' | '));
+  assert.ok(labels.includes('CLAUDE.md — proj'), labels.join(' | '));
+  assert.ok(labels.includes('AGENTS.md — proj'), labels.join(' | '));
+  assert.ok(!labels.includes('CLAUDE.md — proj (same file as AGENTS.md)'), labels.join(' | '));
+});
+
+test('discoverAgentFiles still flags a real hard link in a project folder as the same file', () => {
+  const home = tmp();
+  fs.mkdirSync(path.join(home, 'proj'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'proj', 'CLAUDE.md'), 'shared');
+  fs.linkSync(path.join(home, 'proj', 'CLAUDE.md'), path.join(home, 'proj', 'AGENTS.md'));
+  const labels = F.discoverAgentFiles({ home }).map((f) => f.label);
+  assert.ok(labels.includes('CLAUDE.md — proj (same file as AGENTS.md)'), labels.join(' | '));
+  assert.ok(!labels.includes('CLAUDE.md — proj'), labels.join(' | '));
+});
+
+test('discoverAgentFiles does not call two files the same when the file system reports no usable id for them', () => {
+  const home = tmp();
+  fs.mkdirSync(path.join(home, 'proj'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'proj', 'CLAUDE.md'), 'p');
+  fs.writeFileSync(path.join(home, 'proj', 'AGENTS.md'), 'different');
+  const exactStat = fs.statSync;
+  fs.statSync = (target, options) => {
+    const stat = exactStat.call(fs, target, options);
+    return options && options.bigint ? new Proxy(stat, { get: (object, key) => (key === 'ino' ? 0n : Reflect.get(object, key)) }) : stat;
+  };
+  let labels;
+  try {
+    labels = F.discoverAgentFiles({ home }).map((f) => f.label);
+  } finally {
+    fs.statSync = exactStat;
+  }
+  assert.ok(labels.includes('CLAUDE.md — proj'), labels.join(' | '));
+});
