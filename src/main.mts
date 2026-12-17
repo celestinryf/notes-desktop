@@ -24,7 +24,7 @@ import { fileManagerName, isMacPlatform, systemBinOf } from './shared/primary-ke
 import * as convert from './convert.mts';
 import { runWorker } from './run-worker.mts';
 import * as crafts from './craft-host.mts';
-import { startControl } from './control.mts';
+import { noteRowOf, startControl } from './control.mts';
 import type { ControlHost, ControlServer } from './control.mts';
 import { createLeaveGuard } from './leave-guard.mts';
 import * as pages from './page-host.mts';
@@ -290,9 +290,10 @@ function main() {
   }
 
   function applyUpdate(opts: { visible: boolean; auto?: boolean }): Promise<{ ok: boolean; error: string | null }> {
+    if (leaveGuard.restarting()) return Promise.resolve({ ok: false, error: 'Notes is restarting.' });
     if (!updateApplying) {
       updateRunning = true;
-      updateApplying = launchUpdate(opts).then((res) => { if (!res.ok) updateApplying = null; return res; }).finally(() => { updateRunning = false; });
+      updateApplying = launchUpdate(opts).then((res) => { if (!res.ok) updateApplying = null; return res; }, (err) => { updateApplying = null; throw err; }).finally(() => { updateRunning = false; });
     }
     return updateApplying;
   }
@@ -678,7 +679,7 @@ function main() {
   }
   const controlHost: ControlHost = {
     status: () => ({ version: app.getVersion(), notes: store.notes.length, historyEnabled: store.settings.gitEnabled, historyRemote: store.settings.gitRemote }),
-    notes: () => store.notes.map((n) => ({ id: n.id, title: H.deriveTitle(n), path: n.filePath, kind: n.fileKind, trashed: n.trashedAt !== null, keepOutOfHistory: n.keepOutOfHistory })),
+    notes: () => store.notes.map(noteRowOf),
     setKeepOut: (id, on) => { store.setKeepOutOfHistory(id, on); fanReloaded({ reason: 'control', id }); },
     update: async () => {
       const finished = leaveGuard.beginUpdate();

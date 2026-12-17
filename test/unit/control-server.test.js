@@ -272,12 +272,14 @@ test('startControl closes the socket it opened when it cannot write control.json
 
 test('retire removes control.json and stops accepting connections, while a reply already in flight is still delivered', async () => {
   const host = fakeHost([]);
-  host.update = async () => { await pause(300); return { ok: true, error: null, restarting: true }; };
+  let requestStarted;
+  const started = new Promise((resolve) => { requestStarted = resolve; });
+  host.update = async () => { requestStarted(); await pause(300); return { ok: true, error: null, restarting: true }; };
   const dataDir = tmpDir('notes-control-');
   const server = await startControl({ dataDir, host });
   try {
     const inFlight = sendRequest({ port: server.port, token: server.token }, 'app.update', {});
-    await pause(80);
+    await started;
     server.retire();
     assert.equal(fs.existsSync(path.join(dataDir, CONTROL_FILE)), false);
     const refused = await new Promise((resolve) => {
@@ -320,21 +322,32 @@ test('a command that outlasts its deadline is answered as pending, so a caller c
   }, { commandMs: 150 });
 });
 
-test('a client that gets its answer but never closes its side is disconnected soon after', async () => {
-  await withServer(fakeHost([]), async ({ endpoint }) => {
-    const started = Date.now();
-    const closedAfter = await new Promise((resolve) => {
-      const socket = net.connect({ host: '127.0.0.1', port: endpoint.port });
-      let answered = false;
-      socket.on('data', () => { answered = true; });
-      socket.on('close', () => resolve(answered ? Date.now() - started : -1));
-      socket.on('error', () => {});
-      socket.write(JSON.stringify({ token: endpoint.token, command: 'ping', args: {} }) + '\n');
+test('a client that gets its answer but keeps its own side open is disconnected by the server about a second later', async () => {
+  const serverSockets = [];
+  const original = net.createServer;
+  net.createServer = (...args) => {
+    const server = original.apply(net, args);
+    server.on('connection', (socket) => serverSockets.push(socket));
+    return server;
+  };
+  try {
+    await withServer(fakeHost([]), async ({ endpoint }) => {
+      const client = net.connect({ host: '127.0.0.1', port: endpoint.port, allowHalfOpen: true });
+      const answered = new Promise((resolve) => client.once('data', resolve));
+      client.write(JSON.stringify({ token: endpoint.token, command: 'ping', args: {} }) + '\n');
+      await answered;
+      const answeredAt = Date.now();
+      const closedAfter = await Promise.race([
+        new Promise((resolve) => serverSockets[0].once('close', () => resolve(Date.now() - answeredAt))),
+        pause(4000).then(() => -1),
+      ]);
+      client.destroy();
+      assert.ok(closedAfter >= 800 && closedAfter < 3000, 'the server socket closed after ' + closedAfter + ' ms');
     });
-    assert.ok(closedAfter > 0 && closedAfter < 4000, 'closed after ' + closedAfter);
-  });
+  } finally {
+    net.createServer = original;
+  }
 });
-
 test('a client that closes its sending side before finishing its line is dropped at once, not held until the request deadline', async () => {
   await withServer(fakeHost([]), async ({ endpoint }) => {
     const started = Date.now();

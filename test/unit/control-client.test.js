@@ -42,14 +42,16 @@ test('dataDirFor follows the data folder Notes uses on each system, and NOTES_AP
   assert.equal(dataDirFor('darwin', '/Users/me', { NOTES_APP_DATA_DIR: '/tmp/x' }), path.resolve('/tmp/x'));
 });
 
-test('parseCliArgs reads --name value pairs, bare flags as true, and values as JSON when they parse', () => {
-  assert.deepEqual(parseCliArgs(['history.keepOut', '--title', 'My note', '--on', 'true']), { command: 'history.keepOut', args: { title: 'My note', on: true } });
-  assert.deepEqual(parseCliArgs(['notes.find', '--query', 'media', '--limit', '5', '--includeTrashed']), { command: 'notes.find', args: { query: 'media', limit: 5, includeTrashed: true } });
+test('parseCliArgs reads --name value pairs as text and bare flags as true, leaving the typing to the command', () => {
+  assert.deepEqual(parseCliArgs(['history.keepOut', '--title', 'My note', '--on', 'true']), { command: 'history.keepOut', args: { title: 'My note', on: 'true' } });
+  assert.deepEqual(parseCliArgs(['notes.find', '--query', 'media', '--limit', '5', '--includeTrashed']), { command: 'notes.find', args: { query: 'media', limit: '5', includeTrashed: true } });
+  assert.deepEqual(parseCliArgs(['history.keepOut', '--title', '2024', '--on', 'false']), { command: 'history.keepOut', args: { title: '2024', on: 'false' } });
+  assert.deepEqual(parseCliArgs(['notes.find', '--query', 'true']), { command: 'notes.find', args: { query: 'true' } });
   assert.deepEqual(parseCliArgs(['history.remote.set', '--url', '']), { command: 'history.remote.set', args: { url: '' } });
   assert.deepEqual(parseCliArgs(['status']), { command: 'status', args: {} });
 });
 
-test('parseCliArgs keeps a numeric-looking title or id as written only when it is not valid JSON, and takes one JSON object whole', () => {
+test('parseCliArgs takes one JSON object whole, with its types, and keeps an id as written', () => {
   assert.deepEqual(parseCliArgs(['history.keepOut', '{"title":"7","on":false}']), { command: 'history.keepOut', args: { title: '7', on: false } });
   assert.deepEqual(parseCliArgs(['history.keepOut', '--id', 'abc-123']), { command: 'history.keepOut', args: { id: 'abc-123' } });
 });

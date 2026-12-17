@@ -2,6 +2,7 @@ type LeaveGuard = {
   leaving: () => boolean,
   beginUpdate: () => (() => void) | null,
   markRestarting: () => void,
+  restarting: () => boolean,
 };
 
 function createLeaveGuard(isQuitting: () => boolean): LeaveGuard {
@@ -23,6 +24,7 @@ function createLeaveGuard(isQuitting: () => boolean): LeaveGuard {
     markRestarting() {
       restarting = true;
     },
+    restarting: () => restarting,
   };
 }
 

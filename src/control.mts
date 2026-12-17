@@ -14,6 +14,9 @@ const REPLY_LINGER_MS = 1000;
 const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 type NoteRow = { id: string, title: string, path: string | null, kind: string | null, trashed: boolean, keepOutOfHistory: boolean };
+type NoteSource = { id: string, title: string, filePath: string | null, fileKind: string | null, trashedAt: number | null, keepOutOfHistory: boolean };
+type ArgKind = 'boolean' | 'integer';
+type CommandSpec = { description: string, args: string, kinds?: Record<string, ArgKind>, run: Command };
 type ControlHost = {
   status: () => Record<string, unknown>,
   notes: () => NoteRow[],
@@ -27,6 +30,24 @@ type Candidate = { id: string, title: string, path: string | null };
 type Failure = { ok: false, error: string, candidates?: Candidate[], pending?: boolean };
 type Reply = { ok: true, result: unknown } | Failure;
 type Command = (args: Record<string, unknown>, host: ControlHost) => Reply | Promise<Reply>;
+
+const UNTITLED = 'Untitled';
+
+function noteRowOf(note: NoteSource): NoteRow {
+  return { id: note.id, title: note.title.trim() || UNTITLED, path: note.filePath, kind: note.fileKind, trashed: note.trashedAt !== null, keepOutOfHistory: note.keepOutOfHistory };
+}
+
+function coerceArgs(kinds: Record<string, ArgKind> | undefined, args: Record<string, unknown>): Record<string, unknown> {
+  if (!kinds) return args;
+  const coerced = { ...args };
+  for (const [name, kind] of Object.entries(kinds)) {
+    const value = coerced[name];
+    if (typeof value !== 'string') continue;
+    if (kind === 'boolean' && (value === 'true' || value === 'false')) coerced[name] = value === 'true';
+    if (kind === 'integer' && /^-?\d+$/.test(value)) coerced[name] = Number(value);
+  }
+  return coerced;
+}
 
 const fail = (error: string, candidates?: Candidate[]): Failure => (candidates ? { ok: false, error, candidates } : { ok: false, error });
 const done = (result: unknown): Reply => ({ ok: true, result });
@@ -69,7 +90,7 @@ function resolveOne(args: Record<string, unknown>, host: ControlHost): { note: N
   return { note: matches[0] };
 }
 
-const COMMANDS: Record<string, { description: string, args: string, run: Command }> = {
+const COMMANDS: Record<string, CommandSpec> = {
   commands: {
     description: 'List every command with what it does and the arguments it takes.',
     args: '{}',
@@ -80,11 +101,13 @@ const COMMANDS: Record<string, { description: string, args: string, run: Command
   'notes.find': {
     description: 'Find notes by title or file path. Returns ids, titles and paths, never note text.',
     args: '{ query?: string, limit?: number (1-200, default 50), includeTrashed?: boolean }',
+    kinds: { limit: 'integer', includeTrashed: 'boolean' },
     run: (args, host) => findNotes(args, host),
   },
   'history.keepOut': {
     description: 'Keep one note out of the version history (on: true) or put it back in (on: false). Past versions are not rewritten.',
     args: '{ on: boolean, id?: string, path?: string, title?: string } (exactly one of id, path, title)',
+    kinds: { on: 'boolean' },
     run: (args, host) => {
       if (typeof args.on !== 'boolean') return fail('Give on: true or on: false.');
       const found = resolveOne(args, host);
@@ -141,7 +164,7 @@ async function handleLine(line: string, token: string, host: ControlHost): Promi
   if (!Object.hasOwn(COMMANDS, name)) return fail('Unknown command "' + name + '". Commands: ' + COMMAND_NAMES.join(', ') + '.');
   const args = request.args === undefined ? {} : request.args;
   if (!isRecord(args)) return fail('args must be a JSON object.');
-  try { return await COMMANDS[name].run(args, host); } catch (err) { return fail(errorMessage(err)); }
+  try { return await COMMANDS[name].run(coerceArgs(COMMANDS[name].kinds, args), host); } catch (err) { return fail(errorMessage(err)); }
 }
 
 type Limits = { requestMs: number, commandMs: number };
@@ -237,5 +260,5 @@ async function startControl(options: { dataDir: string, host: ControlHost, token
   return { port: address.port, token, retire, close };
 }
 
-export { COMMAND_NAMES, parseHistoryRemote, handleLine, startControl };
+export { COMMAND_NAMES, parseHistoryRemote, noteRowOf, handleLine, startControl };
 export type { ControlHost, ControlServer, NoteRow, Reply };

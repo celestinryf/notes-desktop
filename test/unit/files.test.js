@@ -199,3 +199,22 @@ test('discoverAgentFiles still flags a real hard link in a project folder as the
   assert.ok(labels.includes('CLAUDE.md — proj (same file as AGENTS.md)'), labels.join(' | '));
   assert.ok(!labels.includes('CLAUDE.md — proj'), labels.join(' | '));
 });
+
+test('discoverAgentFiles does not call two files the same when the file system reports no usable id for them', () => {
+  const home = tmp();
+  fs.mkdirSync(path.join(home, 'proj'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'proj', 'CLAUDE.md'), 'p');
+  fs.writeFileSync(path.join(home, 'proj', 'AGENTS.md'), 'different');
+  const exactStat = fs.statSync;
+  fs.statSync = (target, options) => {
+    const stat = exactStat.call(fs, target, options);
+    return options && options.bigint ? new Proxy(stat, { get: (object, key) => (key === 'ino' ? 0n : Reflect.get(object, key)) }) : stat;
+  };
+  let labels;
+  try {
+    labels = F.discoverAgentFiles({ home }).map((f) => f.label);
+  } finally {
+    fs.statSync = exactStat;
+  }
+  assert.ok(labels.includes('CLAUDE.md — proj'), labels.join(' | '));
+});

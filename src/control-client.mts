@@ -66,10 +66,6 @@ function sendRequest(endpoint: ControlEndpoint, command: string, args: Record<st
 
 const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-function parseValue(text: string): unknown {
-  try { return JSON.parse(text); } catch (_) { return text; }
-}
-
 function parseCliArgs(argv: string[]): { command: string, args: Record<string, unknown> } {
   const [command, ...rest] = argv;
   if (!command || command.startsWith('-')) throw new Error('Give a command first, for example: status');
@@ -86,7 +82,7 @@ function parseCliArgs(argv: string[]): { command: string, args: Record<string, u
     const name = flag.slice(2);
     const next = rest[i + 1];
     if (next === undefined || next.startsWith('--')) { args[name] = true; continue; }
-    args[name] = parseValue(next);
+    args[name] = next;
     i++;
   }
   return { command, args };
@@ -104,5 +100,5 @@ async function runCli(argv: string[], dataDir = defaultDataDir()) {
   }
 }
 
-export { CONTROL_FILE, MAX_LINE_BYTES, errorMessage, dataDirFor, defaultDataDir, readEndpoint, sendRequest, parseCliArgs, parseValue, runCli };
+export { CONTROL_FILE, MAX_LINE_BYTES, errorMessage, dataDirFor, defaultDataDir, readEndpoint, sendRequest, parseCliArgs, runCli };
 export type { ControlEndpoint, ControlReply };

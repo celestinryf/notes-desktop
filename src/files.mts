@@ -260,7 +260,7 @@ function pathKey(p: string) {
 function sameFileOnDisk(a: string, b: string) {
   const first = fs.statSync(a, { bigint: true });
   const second = fs.statSync(b, { bigint: true });
-  return first.dev === second.dev && first.ino === second.ino;
+  return first.dev === second.dev && first.ino === second.ino && first.ino !== 0n;
 }
 
 function discoverAgentFiles(opts?: { home?: string, extraRoots?: string[] }) {

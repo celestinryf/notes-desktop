@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { COMMAND_NAMES, parseHistoryRemote, handleLine } = require('../../src/control.mts');
+const { COMMAND_NAMES, parseHistoryRemote, noteRowOf, handleLine } = require('../../src/control.mts');
 const { TOKEN, fakeHost, row } = require('../helpers/control-host');
 
 const ask = (host, command, args, token = TOKEN) => handleLine(JSON.stringify({ token, command, args }), TOKEN, host);
@@ -220,10 +220,43 @@ test('notes.find refuses arguments of the wrong type instead of quietly ignoring
     [{ query: 5 }, 'query must be text.'],
     [{ query: ['a'] }, 'query must be text.'],
     [{ query: null }, 'query must be text.'],
-    [{ limit: '5' }, 'limit must be a whole number.'],
+    [{ limit: 'many' }, 'limit must be a whole number.'],
+    [{ limit: '2.5' }, 'limit must be a whole number.'],
     [{ limit: 2.5 }, 'limit must be a whole number.'],
     [{ includeTrashed: 'yes' }, 'includeTrashed must be true or false.'],
   ];
   for (const [args, error] of cases) assert.deepEqual(await ask(host, 'notes.find', args), { ok: false, error }, JSON.stringify(args));
   assert.equal((await ask(host, 'notes.find', { query: '', limit: 1, includeTrashed: false })).ok, true);
+});
+
+test('noteRowOf never puts note text in a row: an untitled note is called Untitled even when its body would make a title', () => {
+  const secret = 'password hunter2 for the bank';
+  const row = noteRowOf({ id: 'n1', title: '', filePath: null, fileKind: null, trashedAt: null, keepOutOfHistory: false, body: secret });
+  assert.deepEqual(row, { id: 'n1', title: 'Untitled', path: null, kind: null, trashed: false, keepOutOfHistory: false });
+  assert.ok(!JSON.stringify(row).includes('hunter2'));
+  assert.equal(noteRowOf({ id: 'n2', title: '   ', filePath: null, fileKind: null, trashedAt: null, keepOutOfHistory: false }).title, 'Untitled');
+});
+
+test('noteRowOf keeps a real title, a file path and kind, and reads the trash and keep-out flags', () => {
+  const row = noteRowOf({ id: 'n3', title: '  Plan ', filePath: 'C:\\Notes\\Plan.md', fileKind: 'markdown', trashedAt: 5, keepOutOfHistory: true });
+  assert.deepEqual(row, { id: 'n3', title: 'Plan', path: 'C:\\Notes\\Plan.md', kind: 'markdown', trashed: true, keepOutOfHistory: true });
+});
+
+test('typed arguments sent as text, as a command line does, are understood where a command expects a flag or a whole number', async () => {
+  const host = fakeHost([row('1', 'Alpha'), row('2', 'Beta', { trashed: true })]);
+  assert.equal((await ask(host, 'history.keepOut', { id: '1', on: 'true' })).ok, true);
+  assert.equal((await ask(host, 'history.keepOut', { id: '1', on: 'false' })).ok, true);
+  assert.deepEqual(host.calls.keepOut, [['1', true], ['1', false]]);
+  assert.equal((await ask(host, 'history.keepOut', { id: '1', on: 'yes' })).error, 'Give on: true or on: false.');
+  assert.deepEqual((await ask(host, 'notes.find', { limit: '1', includeTrashed: 'true' })).result.notes.map((n) => n.id), ['1']);
+  assert.equal((await ask(host, 'notes.find', { limit: 'many' })).error, 'limit must be a whole number.');
+  assert.equal((await ask(host, 'notes.find', { includeTrashed: 'perhaps' })).error, 'includeTrashed must be true or false.');
+});
+
+test('a title or query that looks like a number or a flag stays text, so a note called 2024 can be found and kept out', async () => {
+  const host = fakeHost([row('1', '2024'), row('2', 'true')]);
+  assert.deepEqual((await ask(host, 'notes.find', { query: '2024' })).result.notes.map((n) => n.id), ['1']);
+  assert.deepEqual((await ask(host, 'notes.find', { query: 'true' })).result.notes.map((n) => n.id), ['2']);
+  assert.equal((await ask(host, 'history.keepOut', { title: '2024', on: 'true' })).result.id, '1');
+  assert.deepEqual(host.calls.keepOut, [['1', true]]);
 });

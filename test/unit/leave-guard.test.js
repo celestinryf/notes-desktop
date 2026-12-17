@@ -80,3 +80,15 @@ test('for seeded random sequences: at most one update is ever in flight, and a m
     }
   }
 });
+
+test('restarting is false until a restart is marked, and then stays true, whatever updates do', () => {
+  const guard = createLeaveGuard(() => false);
+  assert.equal(guard.restarting(), false);
+  const release = guard.beginUpdate();
+  assert.equal(guard.restarting(), false);
+  release();
+  guard.markRestarting();
+  assert.equal(guard.restarting(), true);
+  assert.equal(guard.beginUpdate(), null);
+  assert.equal(guard.restarting(), true);
+});
