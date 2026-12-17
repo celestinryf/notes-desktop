@@ -39,7 +39,7 @@ import { createLocking } from './locking.ts';
 import { createAttachments } from './attachments.ts';
 import { createHistoryDialog } from './history-dialog.ts';
 import { createLibraryDialog, statusSentence } from './library-dialog.ts';
-import { onMac, onWindows, systemBin } from './platform.ts';
+import { onMac, systemBin } from './platform.ts';
 import { hotkeyText, isDeleteKey, keyLetter, keyText, labelForPlatform, parseHotkey, primary, primaryInit } from './primary-key.ts';
 import { createWebPageDialog } from './web-page-dialog.ts';
 import { menuCommand } from '../shared/menu-commands.mts';
@@ -379,11 +379,12 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     paletteRows = null;
     const listOpts: ListOpts = { query: state.query, sort: settingsNow().sort };
     if (state.view === 'trash') listOpts.trashed = true;
-    else if (state.query) {  }
-    else if (state.view === 'pinned') listOpts.pinned = true;
-    else if (state.view === 'reminders') listOpts.reminders = true;
-    else if (state.view === 'tag') listOpts.tag = state.tag || undefined;
-    else if (state.view === 'folder') listOpts.folderId = state.folderId;
+    else if (!state.query) {
+      if (state.view === 'pinned') listOpts.pinned = true;
+      else if (state.view === 'reminders') listOpts.reminders = true;
+      else if (state.view === 'tag') listOpts.tag = state.tag || undefined;
+      else if (state.view === 'folder') listOpts.folderId = state.folderId;
+    }
     const wantTree = settingsNow().listMode === 'tree' && !state.query && (state.view === 'all' || state.view === 'folder');
     const [page, counts, tags, tree, folderPath, outline] = await Promise.all([
       api.notes.page(listOpts, (state.currentId ? [state.currentId] : []).concat(noteList.shownIds())), api.notes.counts(), api.notes.tags(), api.folders.tree(),
@@ -415,11 +416,12 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     if (!inList && !opts.keepEditor) {
       const tabId = tabs.ids[tabs.at];
       if (!state.currentId && tabId) await selectNote(tabId);
-      else if (GUEST) {  }
-      else if (tabs.split && tabs.active === 'right') {
-        if (ids.length && !(tabs.peerCurrent !== null && ids.includes(tabs.peerCurrent))) openNote(ids[0]);
-      } else if (ids.length) await selectNote(ids[0]);
-      else clearEditor();
+      else if (!GUEST) {
+        if (tabs.split && tabs.active === 'right') {
+          if (ids.length && !(tabs.peerCurrent !== null && ids.includes(tabs.peerCurrent))) openNote(ids[0]);
+        } else if (ids.length) await selectNote(ids[0]);
+        else clearEditor();
+      }
     } else if (inList) {
       const fresh = state.currentId === null ? undefined : rowCache.get(state.currentId);
       if (fresh && !state.dirty) updateStatus(fresh);
@@ -2106,7 +2108,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     const seq = ++syncSeq;
     const peerId = !GUEST && tabs.split ? tabs.peerCurrent : null;
     if (peerId && (!peerKind || peerKind.id !== peerId)) {
-      let note: PublicNote | null = null;
+      let note: PublicNote | null;
       try { note = await api.notes.get(peerId); } catch (_) { return; }
       if (seq !== syncSeq) return;
       peerKind = { id: peerId, kind: syncKind(note) };

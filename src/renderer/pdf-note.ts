@@ -431,7 +431,7 @@ export function createPdfNote({ api, externalLinkClick, showBanner, openFiles, s
   async function sourceAt(point: { page: number, x: number, y: number } | null) {
     const n = state.current;
     if (!point || !n || !n.filePath || !pdfNote || pdfNote.id !== n.id) return false;
-    let found: TexSource | null = null;
+    let found: TexSource | null;
     try { found = await api.tex.inverse(n.filePath, point.page, point.x, point.y); } catch (_) { found = null; }
     if (!found) return false;
     showSource(found);

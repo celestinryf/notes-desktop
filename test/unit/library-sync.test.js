@@ -432,7 +432,7 @@ test('settings merge key by key: an outside key is taken, a key Notes changed ke
 
 test('an outside setting is cleaned like any other, and an unchanged one is not reported', () => {
   const { store } = twoNotes();
-  editOutside(store, (doc) => { doc.settings.fontSize = 999; doc.settings.theme = doc.settings.theme; });
+  editOutside(store, (doc) => { doc.settings.fontSize = 999; });
   const edit = store.syncWithDisk();
   assert.deepEqual(edit.settings, ['fontSize']);
   assert.ok(store.settings.fontSize < 999, 'clamped by sanitizeSettings');

@@ -152,7 +152,7 @@ function unpark(parked: string, from: string) {
 function renameByCase(from: string, to: string, data: Buffer) {
   const parked = from + '.notes-case-' + process.pid + '.tmp';
   fs.renameSync(from, parked);
-  let written = false;
+  let written: boolean;
   try { written = writeIfStill(to, data, null); }
   catch (err) { unpark(parked, from); throw err; }
   if (!written) { unpark(parked, from); return false; }

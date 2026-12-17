@@ -167,7 +167,7 @@ export function createEditorView({ api, refresh, updateStatus, updateSettings, s
     menu.classList.remove('hidden');
     const r = trigger.rect;
     const mw = menu.offsetWidth, mh = menu.offsetHeight;
-    let x = Math.min(r.left, window.innerWidth - mw - 8);
+    const x = Math.min(r.left, window.innerWidth - mw - 8);
     let y = r.bottom + 6;
     if (y + mh > window.innerHeight - 8) y = Math.max(8, r.top - mh - 6);
     menu.style.left = Math.max(8, x) + 'px';

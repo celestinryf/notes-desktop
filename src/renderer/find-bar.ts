@@ -115,7 +115,7 @@ export function createFindBar({ api, flushSave, GUEST, onOpen }: FindBarDeps) {
     const q = el.findInput.value;
     const text = el.replaceInput.value;
     if (!q || lockedNow() || !state.current || state.current.trashedAt || isViewerOnlyFile(state.current)) return;
-    let n = 0;
+    let n: number;
     if (state.sourceMode) {
       const ta = src;
       if (ta.readOnly) return;
