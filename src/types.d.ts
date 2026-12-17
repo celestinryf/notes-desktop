@@ -204,7 +204,7 @@ interface HistoryVersion { hash: string; at: number; title: string; body: string
 interface FileVersion { name: string; at: number; bytes: number }
 type HistoryVersions = { ok: true; versions: HistoryVersion[]; current: string; keptOut: boolean } | { ok: false; error: string };
 
-type Ok<T = {}> = ({ ok: true } & T) | { ok: false; error?: string; canceled?: boolean };
+type Ok<T extends object = Record<never, never>> = ({ ok: true } & T) | { ok: false; error?: string; canceled?: boolean };
 
 interface IpcContract {
   'notes:list': (opts?: ListOpts) => PublicNote[];
