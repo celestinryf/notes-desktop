@@ -9,7 +9,7 @@ const MAX_LINE_BYTES = 64 * 1024;
 const REQUEST_TIMEOUT_MS = 60000;
 
 type ControlEndpoint = { port: number, token: string };
-type ControlReply = { ok: true, result: unknown } | { ok: false, error: string, candidates?: unknown[] };
+type ControlReply = { ok: true, result: unknown } | { ok: false, error: string, candidates?: unknown[], pending?: boolean };
 type PathEnv = { NOTES_APP_DATA_DIR?: string, APPDATA?: string, XDG_CONFIG_HOME?: string };
 
 function dataDirFor(platform: NodeJS.Platform, home: string, env: PathEnv) {
@@ -38,7 +38,10 @@ function parseReply(line: string): ControlReply {
   if (!isRecord(parsed) || typeof parsed.ok !== 'boolean') throw new Error('Notes sent a reply in an unknown shape.');
   if (parsed.ok) return { ok: true, result: parsed.result };
   const error = typeof parsed.error === 'string' ? parsed.error : 'The command failed.';
-  return Array.isArray(parsed.candidates) ? { ok: false, error, candidates: parsed.candidates } : { ok: false, error };
+  const failure: { ok: false, error: string, candidates?: unknown[], pending?: boolean } = { ok: false, error };
+  if (Array.isArray(parsed.candidates)) failure.candidates = parsed.candidates;
+  if (parsed.pending === true) failure.pending = true;
+  return failure;
 }
 
 function sendRequest(endpoint: ControlEndpoint, command: string, args: Record<string, unknown>, timeoutMs = REQUEST_TIMEOUT_MS): Promise<ControlReply> {
@@ -95,7 +98,7 @@ async function runCli(argv: string[], dataDir = defaultDataDir()) {
   try {
     const reply = await sendRequest(readEndpoint(dataDir), parsed.command, parsed.args);
     if (reply.ok) return { code: 0, out: JSON.stringify(reply.result, null, 2), err: '' };
-    return { code: 1, out: '', err: JSON.stringify({ error: reply.error, candidates: reply.candidates }, null, 2) };
+    return { code: reply.pending ? 4 : 1, out: '', err: JSON.stringify({ error: reply.error, candidates: reply.candidates, pending: reply.pending }, null, 2) };
   } catch (err) {
     return { code: 3, out: '', err: errorMessage(err) };
   }

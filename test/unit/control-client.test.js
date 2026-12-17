@@ -142,3 +142,18 @@ test('the real script, run as its own process, finds the running channel through
   assert.equal(after.code, 3);
   assert.match(after.err, /not running with its control channel on/);
 });
+
+test('runCli exits 4, not 1, when Notes is still working on a command after its deadline', async () => {
+  const dataDir = tmpDir('notes-ctl-');
+  const slow = host([]);
+  slow.update = () => new Promise(() => {});
+  slow.restart = () => ({ ok: true, error: null });
+  const server = await startControl({ dataDir, host: slow, commandMs: 150 });
+  try {
+    const result = await runCli(['app.update'], dataDir);
+    assert.equal(result.code, 4);
+    assert.equal(JSON.parse(result.err).pending, true);
+  } finally {
+    await server.close();
+  }
+});

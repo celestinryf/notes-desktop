@@ -178,7 +178,7 @@ pnpm ctl history.remote.set --url https://github.com/<you>/notes-backup
 | `app.update`, `app.restart` | `app.update` updates Notes to the newest version when it is behind, the same update as in Settings, and restarts it. `app.restart` quits Notes the normal way, saving everything first, and starts it again with the code on disk. Both answer before Notes quits. |
 | `history.remote.get`, `history.remote.set` | Reads or sets the git remote the history is pushed to. Only `https://github.com/<owner>/<repo>` is accepted, and an empty `--url` clears it. Notes shows a notice in its window when this changes. |
 
-The exit code says what happened: 0 answered, 1 refused by Notes (the reason is on stderr), 2 bad arguments, 3 Notes is not running or cannot be reached.
+The exit code says what happened: 0 answered, 1 refused by Notes (the reason is on stderr), 2 bad arguments, 3 Notes is not running or cannot be reached, 4 Notes is still working on the command after its deadline and may yet finish it, so check `status` before trying again.
 
 How it is kept safe: Notes listens only on `127.0.0.1`, on a port it picks at start, and every request must carry a random token that Notes writes to `control.json` in its data folder (`%APPDATA%\notes-app`, or the folder in `NOTES_APP_DATA_DIR`), which only your account can read. Only the commands in the table exist; there is no command that reads note text or runs anything. Set `NOTES_APP_NO_CONTROL=1` to turn the channel off. Anything that can read your data folder can also edit your notes directly, so this adds no access that a program running as you did not already have.
 

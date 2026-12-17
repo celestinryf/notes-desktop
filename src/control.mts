@@ -10,6 +10,7 @@ const COMMAND_TIMEOUT_MS = 50000;
 const DEFAULT_FIND_LIMIT = 50;
 const MAX_FIND_LIMIT = 200;
 const MAX_CANDIDATES = 10;
+const REPLY_LINGER_MS = 1000;
 const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 type NoteRow = { id: string, title: string, path: string | null, kind: string | null, trashed: boolean, keepOutOfHistory: boolean };
@@ -19,11 +20,11 @@ type ControlHost = {
   setKeepOut: (id: string, on: boolean) => void,
   getRemote: () => string,
   setRemote: (url: string) => Promise<void>,
-  update: () => Promise<{ ok: boolean, error: string | null }>,
+  update: () => Promise<{ ok: boolean, error: string | null, restarting: boolean }>,
   restart: () => { ok: boolean, error: string | null },
 };
 type Candidate = { id: string, title: string, path: string | null };
-type Failure = { ok: false, error: string, candidates?: Candidate[] };
+type Failure = { ok: false, error: string, candidates?: Candidate[], pending?: boolean };
 type Reply = { ok: true, result: unknown } | Failure;
 type Command = (args: Record<string, unknown>, host: ControlHost) => Reply | Promise<Reply>;
 
@@ -90,11 +91,11 @@ const COMMANDS: Record<string, { description: string, args: string, run: Command
     },
   },
   'app.update': {
-    description: 'Update Notes to the newest version when it is behind (the same update as in Settings), then restart it. Answers before Notes quits; says why when there is nothing to update.',
+    description: 'Update Notes to the newest version when it is behind (the same update as in Settings). restarting is true when Notes has begun quitting to install it; false means the update was started another way, for example a download page was opened. Answers before Notes quits; says why when there is nothing to update.',
     args: '{}',
     run: async (_args, host) => {
       const update = await host.update();
-      return update.ok ? done({ restarting: true }) : fail(update.error || 'Notes could not update.');
+      return update.ok ? done({ restarting: update.restarting }) : fail(update.error || 'Notes could not update.');
     },
   },
   'app.restart': {
@@ -144,8 +145,15 @@ type Limits = { requestMs: number, commandMs: number };
 
 function answerWithin(work: Promise<Reply>, ms: number): Promise<Reply> {
   let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<Reply>((resolve) => { timer = setTimeout(() => resolve(fail('The command is taking too long and may still finish inside Notes; check status before trying again.')), ms); });
+  const late = new Promise<Reply>((resolve) => { timer = setTimeout(() => resolve({ ok: false, pending: true, error: 'The command is taking too long and may still finish inside Notes; check status before trying again.' }), ms); });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+function replyAndLinger(socket: net.Socket, reply: Reply) {
+  socket.end(JSON.stringify(reply) + '\n', () => {
+    const lingerTimer = setTimeout(() => socket.destroy(), REPLY_LINGER_MS);
+    socket.once('close', () => clearTimeout(lingerTimer));
+  });
 }
 
 function serveConnection(socket: net.Socket, token: string, host: ControlHost, limits: Limits) {
@@ -164,7 +172,7 @@ function serveConnection(socket: net.Socket, token: string, host: ControlHost, l
     if (end === -1) return;
     handled = true;
     clearTimeout(requestDeadline);
-    answerWithin(handleLine(line, token, host), limits.commandMs).then((reply) => { socket.end(JSON.stringify(reply) + '\n'); }, () => socket.destroy());
+    answerWithin(handleLine(line, token, host), limits.commandMs).then((reply) => { replyAndLinger(socket, reply); }, () => socket.destroy());
   });
 }
 

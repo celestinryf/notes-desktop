@@ -79,6 +79,7 @@ function releaseSource(): { client: ReleaseClient; installsInPlace: boolean } {
 }
 const UPDATE_FIRST_CHECK_MS = 30 * 1000;
 const RESTART_REPLY_GRACE_MS = 200;
+const LEAVE_GUARD_MS = 30000;
 const UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
 const UPDATE_QUIET_MS = 60 * 1000;
 const UPDATE_RETRY_MS = 60 * 1000;
@@ -664,7 +665,8 @@ function main() {
 
   const windowIsShown = () => !!win && !win.isDestroyed() && win.isVisible();
   let control: ControlServer | null = null;
-  let restartScheduled = false;
+  let leaveGuardUntil = 0;
+  const leaving = () => quitting || Date.now() < leaveGuardUntil;
   function tellUser(text: string) {
     if (win && !win.isDestroyed() && win.isVisible()) { win.webContents.send('app:notice', text); return; }
     if (process.env.NOTES_APP_DRY_NOTIFY === '1' || !Notification.isSupported()) return;
@@ -675,14 +677,22 @@ function main() {
     notes: () => store.notes.map((n) => ({ id: n.id, title: H.deriveTitle(n), path: n.filePath, kind: n.fileKind, trashed: n.trashedAt !== null, keepOutOfHistory: n.keepOutOfHistory })),
     setKeepOut: (id, on) => { store.setKeepOutOfHistory(id, on); fanReloaded({ reason: 'control', id }); },
     update: async () => {
-      if (quitting || restartScheduled) return { ok: false, error: 'Notes is already quitting.' };
-      if (release) await refreshAnyUpdate();
-      return applyUpdate({ visible: windowIsShown() });
+      if (leaving()) return { ok: false, error: 'Notes is already quitting.', restarting: false };
+      leaveGuardUntil = Date.now() + LEAVE_GUARD_MS;
+      try {
+        if (release) await refreshAnyUpdate();
+        const result = await applyUpdate({ visible: windowIsShown() });
+        if (!result.ok) leaveGuardUntil = 0;
+        return { ok: result.ok, error: result.error, restarting: result.ok && quitting };
+      } catch (err) {
+        leaveGuardUntil = 0;
+        throw err;
+      }
     },
     restart: () => {
-      if (quitting || restartScheduled) return { ok: false, error: 'Notes is already quitting.' };
+      if (leaving()) return { ok: false, error: 'Notes is already quitting.' };
       app.relaunch({ args: (app.isPackaged ? [] : [APP_ROOT]).concat(windowIsShown() ? [] : ['--hidden']) });
-      restartScheduled = true;
+      leaveGuardUntil = Date.now() + LEAVE_GUARD_MS;
       setTimeout(() => { quitting = true; app.quit(); }, RESTART_REPLY_GRACE_MS);
       return { ok: true, error: null };
     },
