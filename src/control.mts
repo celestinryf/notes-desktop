@@ -46,6 +46,9 @@ const comparablePath = (p: string) => p.replace(/\\/g, '/').toLowerCase();
 const candidateOf = (n: NoteRow): Candidate => ({ id: n.id, title: n.title, path: n.path });
 
 function findNotes(args: Record<string, unknown>, host: ControlHost): Reply {
+  if (args.query !== undefined && typeof args.query !== 'string') return fail('query must be text.');
+  if (args.limit !== undefined && !Number.isInteger(args.limit)) return fail('limit must be a whole number.');
+  if (args.includeTrashed !== undefined && typeof args.includeTrashed !== 'boolean') return fail('includeTrashed must be true or false.');
   const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
   const limit = Number.isInteger(args.limit) ? Math.min(MAX_FIND_LIMIT, Math.max(1, Number(args.limit))) : DEFAULT_FIND_LIMIT;
   const includeTrashed = args.includeTrashed === true;
@@ -145,13 +148,16 @@ type Limits = { requestMs: number, commandMs: number };
 
 function answerWithin(work: Promise<Reply>, ms: number): Promise<Reply> {
   let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<Reply>((resolve) => { timer = setTimeout(() => resolve({ ok: false, pending: true, error: 'The command is taking too long and may still finish inside Notes; check status before trying again.' }), ms); });
+  const late = new Promise<Reply>((resolve) => { timer = setTimeout(() => resolve({ ok: false, pending: true, error: 'The command is taking too long and may still finish inside Notes; check status before trying again.' }), ms); timer.unref(); });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
 function replyAndLinger(socket: net.Socket, reply: Reply) {
+  if (socket.destroyed) return;
   socket.end(JSON.stringify(reply) + '\n', () => {
+    if (socket.destroyed) return;
     const lingerTimer = setTimeout(() => socket.destroy(), REPLY_LINGER_MS);
+    lingerTimer.unref();
     socket.once('close', () => clearTimeout(lingerTimer));
   });
 }
@@ -162,6 +168,7 @@ function serveConnection(socket: net.Socket, token: string, host: ControlHost, l
   const requestDeadline = setTimeout(() => socket.destroy(), limits.requestMs);
   socket.setEncoding('utf8');
   socket.on('close', () => clearTimeout(requestDeadline));
+  socket.on('end', () => { if (!handled) socket.destroy(); });
   socket.on('error', () => socket.destroy());
   socket.on('data', (chunk) => {
     if (handled) return;

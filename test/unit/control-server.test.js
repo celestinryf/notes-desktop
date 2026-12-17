@@ -334,3 +334,12 @@ test('a client that gets its answer but never closes its side is disconnected so
     assert.ok(closedAfter > 0 && closedAfter < 4000, 'closed after ' + closedAfter);
   });
 });
+
+test('a client that closes its sending side before finishing its line is dropped at once, not held until the request deadline', async () => {
+  await withServer(fakeHost([]), async ({ endpoint }) => {
+    const started = Date.now();
+    const text = await rawExchange(endpoint.port, '{"token":"half a request"');
+    assert.equal(text, '');
+    assert.ok(Date.now() - started < 1500, 'held for ' + (Date.now() - started) + ' ms');
+  });
+});

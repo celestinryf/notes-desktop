@@ -26,6 +26,7 @@ import { runWorker } from './run-worker.mts';
 import * as crafts from './craft-host.mts';
 import { startControl } from './control.mts';
 import type { ControlHost, ControlServer } from './control.mts';
+import { createLeaveGuard } from './leave-guard.mts';
 import * as pages from './page-host.mts';
 import { createCraftTrace } from './craft-trace.mts';
 import { ReminderScheduler } from './reminders.mts';
@@ -79,7 +80,6 @@ function releaseSource(): { client: ReleaseClient; installsInPlace: boolean } {
 }
 const UPDATE_FIRST_CHECK_MS = 30 * 1000;
 const RESTART_REPLY_GRACE_MS = 200;
-const LEAVE_GUARD_MS = 30000;
 const UPDATE_EVERY_MS = 6 * 60 * 60 * 1000;
 const UPDATE_QUIET_MS = 60 * 1000;
 const UPDATE_RETRY_MS = 60 * 1000;
@@ -282,7 +282,7 @@ function main() {
   function maybeRelaunchForUpdate() {
     clearTimeout(updateRetryTimer);
     const target = pendingUpdate();
-    if (!UPDATES || updateApplying || quitting || !target || (release && !release.installsInPlace)) return;
+    if (!UPDATES || updateApplying || leaveGuard.leaving() || !target || (release && !release.installsInPlace)) return;
     if (updateRelaunchBlockedBy(target)) retryRelaunchLater();
     else applyUpdate({ visible: false, auto: true }).catch(() => {});
   }
@@ -665,8 +665,7 @@ function main() {
 
   const windowIsShown = () => !!win && !win.isDestroyed() && win.isVisible();
   let control: ControlServer | null = null;
-  let leaveGuardUntil = 0;
-  const leaving = () => quitting || Date.now() < leaveGuardUntil;
+  const leaveGuard = createLeaveGuard(() => quitting);
   function tellUser(text: string) {
     if (win && !win.isDestroyed() && win.isVisible()) { win.webContents.send('app:notice', text); return; }
     if (process.env.NOTES_APP_DRY_NOTIFY === '1' || !Notification.isSupported()) return;
@@ -677,22 +676,20 @@ function main() {
     notes: () => store.notes.map((n) => ({ id: n.id, title: H.deriveTitle(n), path: n.filePath, kind: n.fileKind, trashed: n.trashedAt !== null, keepOutOfHistory: n.keepOutOfHistory })),
     setKeepOut: (id, on) => { store.setKeepOutOfHistory(id, on); fanReloaded({ reason: 'control', id }); },
     update: async () => {
-      if (leaving()) return { ok: false, error: 'Notes is already quitting.', restarting: false };
-      leaveGuardUntil = Date.now() + LEAVE_GUARD_MS;
+      const finished = leaveGuard.beginUpdate();
+      if (!finished) return { ok: false, error: 'Notes is already restarting or updating.', restarting: false };
       try {
         if (release) await refreshAnyUpdate();
         const result = await applyUpdate({ visible: windowIsShown() });
-        if (!result.ok) leaveGuardUntil = 0;
         return { ok: result.ok, error: result.error, restarting: result.ok && quitting };
-      } catch (err) {
-        leaveGuardUntil = 0;
-        throw err;
+      } finally {
+        finished();
       }
     },
     restart: () => {
-      if (leaving()) return { ok: false, error: 'Notes is already quitting.' };
+      if (leaveGuard.leaving()) return { ok: false, error: 'Notes is already restarting or updating.' };
       app.relaunch({ args: (app.isPackaged ? [] : [APP_ROOT]).concat(windowIsShown() ? [] : ['--hidden']) });
-      leaveGuardUntil = Date.now() + LEAVE_GUARD_MS;
+      leaveGuard.markRestarting();
       setTimeout(() => { quitting = true; app.quit(); }, RESTART_REPLY_GRACE_MS);
       return { ok: true, error: null };
     },

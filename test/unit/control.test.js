@@ -213,3 +213,17 @@ test('app.restart says why when Notes cannot restart, instead of claiming it is 
   host.restartResult = { ok: false, error: null };
   assert.equal((await ask(host, 'app.restart', {})).error, 'Notes could not restart.');
 });
+
+test('notes.find refuses arguments of the wrong type instead of quietly ignoring them and returning every note', async () => {
+  const host = fakeHost([row('1', 'A'), row('2', 'B')]);
+  const cases = [
+    [{ query: 5 }, 'query must be text.'],
+    [{ query: ['a'] }, 'query must be text.'],
+    [{ query: null }, 'query must be text.'],
+    [{ limit: '5' }, 'limit must be a whole number.'],
+    [{ limit: 2.5 }, 'limit must be a whole number.'],
+    [{ includeTrashed: 'yes' }, 'includeTrashed must be true or false.'],
+  ];
+  for (const [args, error] of cases) assert.deepEqual(await ask(host, 'notes.find', args), { ok: false, error }, JSON.stringify(args));
+  assert.equal((await ask(host, 'notes.find', { query: '', limit: 1, includeTrashed: false })).ok, true);
+});
