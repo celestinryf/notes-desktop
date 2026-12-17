@@ -25,16 +25,16 @@ function defaultDataDir() {
 
 function readEndpoint(dataDir: string): ControlEndpoint {
   let raw: string;
-  try { raw = fs.readFileSync(path.join(dataDir, CONTROL_FILE), 'utf8'); } catch (_) { throw new Error('Notes is not running with its control channel on (no ' + CONTROL_FILE + ' in ' + dataDir + '). Start Notes and try again.'); }
+  try { raw = fs.readFileSync(path.join(dataDir, CONTROL_FILE), 'utf8'); } catch (err) { throw new Error('Notes is not running with its control channel on (no ' + CONTROL_FILE + ' in ' + dataDir + '). Start Notes and try again.', { cause: err }); }
   let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch (_) { throw new Error(CONTROL_FILE + ' in ' + dataDir + ' is not valid JSON.'); }
+  try { parsed = JSON.parse(raw); } catch (err) { throw new Error(CONTROL_FILE + ' in ' + dataDir + ' is not valid JSON.', { cause: err }); }
   if (!isRecord(parsed) || !Number.isInteger(parsed.port) || typeof parsed.token !== 'string' || !parsed.token) throw new Error(CONTROL_FILE + ' in ' + dataDir + ' has no port and token.');
   return { port: Number(parsed.port), token: parsed.token };
 }
 
 function parseReply(line: string): ControlReply {
   let parsed: unknown;
-  try { parsed = JSON.parse(line); } catch (_) { throw new Error('Notes sent a reply that is not JSON.'); }
+  try { parsed = JSON.parse(line); } catch (err) { throw new Error('Notes sent a reply that is not JSON.', { cause: err }); }
   if (!isRecord(parsed) || typeof parsed.ok !== 'boolean') throw new Error('Notes sent a reply in an unknown shape.');
   if (parsed.ok) return { ok: true, result: parsed.result };
   const error = typeof parsed.error === 'string' ? parsed.error : 'The command failed.';
@@ -71,7 +71,7 @@ function parseCliArgs(argv: string[]): { command: string, args: Record<string, u
   if (!command || command.startsWith('-')) throw new Error('Give a command first, for example: status');
   if (rest.length === 1 && rest[0].trim().startsWith('{')) {
     let parsed: unknown;
-    try { parsed = JSON.parse(rest[0]); } catch (_) { throw new Error('The JSON argument is not valid JSON.'); }
+    try { parsed = JSON.parse(rest[0]); } catch (err) { throw new Error('The JSON argument is not valid JSON.', { cause: err }); }
     if (!isRecord(parsed)) throw new Error('The JSON argument must be an object.');
     return { command, args: parsed };
   }
