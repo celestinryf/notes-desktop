@@ -276,7 +276,7 @@ test('rendered editor: ## becomes a heading, lists and checklists render, Markdo
       dialogOpen: document.getElementById('linkDialog').open,
       selection: String(window.getSelection && window.getSelection().toString()),
     }));
-    throw new Error(err.message + ' | file=' + JSON.stringify(findNote('Rendered').body) + ' | ' + JSON.stringify(diag));
+    throw new Error(err.message + ' | file=' + JSON.stringify(findNote('Rendered').body) + ' | ' + JSON.stringify(diag), { cause: err });
   }
 
   step('link applied');

@@ -565,7 +565,7 @@ function checkPatches(xml: string, scan: ScanOrNone, patches: Patch[]) {
       if (!n.name) throw new Error('a change holds content Notes cannot edit safely');
       let model: { pPr: string | null, items: Item[] };
       try { model = n.empty ? { pPr: null, items: [] } : readParagraph(p.xml, n, W); } catch (err) {
-        if (err instanceof ReadOnly) throw new Error('a change holds ' + err.message);
+        if (err instanceof ReadOnly) throw new Error('a change holds ' + err.message, { cause: err });
         throw err;
       }
       if (!props.has(model.pPr)) throw new Error('a change alters paragraph properties');
