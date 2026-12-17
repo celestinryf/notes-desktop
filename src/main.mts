@@ -31,7 +31,7 @@ import { LiveShare } from './live.mts';
 import { StickyManager } from './stickies.mts';
 import { ghostEveryWindow } from './ghost-windows.mts';
 import { recycle } from './recycle-bin.mts';
-import { discoverAgentFiles, readDocumentBuffer, readDocxText, readNoteText, readImage, mtimeOf, TEXT_EXT, extOf } from './files.mts';
+import { discoverAgentFiles, readDocumentBuffer, readNoteText, readImage, mtimeOf, TEXT_EXT, extOf } from './files.mts';
 import { createFileVersions } from './file-versions.mts';
 import { PDF_TEXT_MARK_KEY, parsePdfTextMark } from './shared/pdf-text-marks.mts';
 import * as claudeBin from './claude-bin.mts';

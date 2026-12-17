@@ -2,7 +2,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const F = require('../../src/files.mts');
 const { Store } = require('../../src/store.mts');

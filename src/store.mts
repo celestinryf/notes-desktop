@@ -94,7 +94,6 @@ const EDITOR_WIDTH = { min: 480, max: 1600 };
 type NoteInput = Partial<Omit<Note, 'tags'>> & { tags?: string[] | string };
 type NoteUpdate = NoteInput & { force?: boolean };
 type LinkOptions = { title?: string; tags?: string[] | string; folderId?: string | null };
-type FileText = Awaited<ReturnType<typeof F.readNoteText>>;
 
 const FILE_KINDS: readonly string[] = ['text', 'pdf', 'docx', 'sheet', 'image', 'binary'];
 

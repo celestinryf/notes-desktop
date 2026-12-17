@@ -2,7 +2,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { Store } = require('../../src/store.mts');
 const L = require('../../src/lock.mts');
@@ -41,6 +40,7 @@ test('a locked note keeps no plaintext on disk; edits while unlocked re-encrypt;
   assert.ok(!fs.readFileSync(path.join(dir, 'notes.json'), 'utf8').includes('flamingos'));
   assert.deepEqual(store.list({ query: 'flamingos' }).map((x) => x.title), []);
   assert.deepEqual(store.list({ query: 'pelican' }).map((x) => x.title), ['Other']);
+  assert.equal(store.publicNote(store.get(other.id)).body, 'pelican soup', 'the other note stays readable');
   assert.deepEqual(store.list({ query: 'Diary' }).map((x) => x.title), ['Diary']);
   store.relock(n.id);
   const view = store.publicNote(store.get(n.id));

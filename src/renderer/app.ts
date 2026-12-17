@@ -39,7 +39,7 @@ import { createLocking } from './locking.ts';
 import { createAttachments } from './attachments.ts';
 import { createHistoryDialog } from './history-dialog.ts';
 import { createLibraryDialog, statusSentence } from './library-dialog.ts';
-import { onMac, onWindows, systemBin } from './platform.ts';
+import { onMac, systemBin } from './platform.ts';
 import { hotkeyText, isDeleteKey, keyLetter, keyText, labelForPlatform, parseHotkey, primary, primaryInit } from './primary-key.ts';
 import { createWebPageDialog } from './web-page-dialog.ts';
 import { menuCommand } from '../shared/menu-commands.mts';

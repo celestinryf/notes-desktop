@@ -1,4 +1,4 @@
-import { isRecord, repoNameProblem, GITHUB_CANCELLED, isGitHubHttps } from './shared/helpers.mts';
+import { isRecord, repoNameProblem, GITHUB_CANCELLED } from './shared/helpers.mts';
 
 const DEFAULT_CLIENT_ID = 'Ov23linEmloxI2IlHYcD';
 const SCOPE = 'repo';
