@@ -28,7 +28,7 @@ function isDir(p: string) {
 
 function texLiveDirs(drive: string) {
   const top = path.join(drive + path.sep, 'texlive');
-  let years: string[] = [];
+  let years: string[];
   try { years = fs.readdirSync(top).filter((y) => /^\d{4}$/.test(y)).sort().reverse(); } catch (_) { return []; }
   return years.flatMap((y) => ['windows', 'win64', 'win32'].map((b) => path.join(top, y, 'bin', b)));
 }

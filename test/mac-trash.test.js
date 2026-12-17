@@ -12,7 +12,7 @@ const TITLE = 'Trash test ' + Date.now();
 
 function removeFromTrash() {
   const trash = path.join(os.homedir(), '.Trash');
-  let names = [];
+  let names;
   try { names = fs.readdirSync(trash); } catch (_) { return; }
   for (const name of names) if (name.startsWith(TITLE)) fs.rmSync(path.join(trash, name), { force: true });
 }

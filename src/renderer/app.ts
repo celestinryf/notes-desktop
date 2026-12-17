@@ -2106,7 +2106,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     const seq = ++syncSeq;
     const peerId = !GUEST && tabs.split ? tabs.peerCurrent : null;
     if (peerId && (!peerKind || peerKind.id !== peerId)) {
-      let note: PublicNote | null = null;
+      let note: PublicNote | null;
       try { note = await api.notes.get(peerId); } catch (_) { return; }
       if (seq !== syncSeq) return;
       peerKind = { id: peerId, kind: syncKind(note) };

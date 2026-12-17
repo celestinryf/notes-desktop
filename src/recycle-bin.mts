@@ -24,7 +24,7 @@ function readBinRecord(file: string): BinRecord | null {
   if (buf.length < 28) return null;
   const version = buf.readBigInt64LE(0);
   const deletedAt = Number(buf.readBigUInt64LE(16) / 10000n) - FILETIME_EPOCH_MS;
-  let original = '';
+  let original: string;
   if (version === 2n) {
     const chars = buf.readInt32LE(24);
     if (chars <= 0 || 28 + chars * 2 > buf.length) return null;

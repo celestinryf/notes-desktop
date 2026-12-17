@@ -262,7 +262,7 @@ function matchExcerpt(note: TitleSource & { tags?: string[] }, query: string) {
   if (first === -1) return noMatch();
   const head = collapseSpace(raw.slice(0, first));
   const end = Math.max(0, head.length - EXCERPT_BEFORE) + EXCERPT_LENGTH;
-  let tail = '';
+  let tail: string;
   for (let grow = 2 * EXCERPT_LENGTH; ; grow *= 2) {
     const stop = Math.min(raw.length, first + grow);
     tail = collapseSpace(raw.slice(first, stop));

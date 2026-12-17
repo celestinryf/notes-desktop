@@ -562,7 +562,7 @@ function main() {
     globalShortcut.unregisterAll();
     const candidates = [preferred].concat(HOTKEY_FALLBACKS.filter((k) => k !== preferred));
     for (const acc of candidates) {
-      let ok = false;
+      let ok: boolean;
       try { ok = globalShortcut.register(acc, toggleWindow); } catch (_) { ok = false; }
       if (ok) {
         hotkeyState = { hotkey: acc, registered: true, fallback: acc !== preferred };

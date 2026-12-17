@@ -122,7 +122,7 @@ async function assertSafeZip(buf: Buffer, want?: string[]) {
     if (local + 30 > buf.length || buf.readUInt32LE(local) !== 0x04034b50) throw zipError('This document is damaged (bad zip entry).');
     const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
     if (start + packed > buf.length) throw zipError('This document is damaged (truncated).');
-    let data: Buffer | null = null;
+    let data: Buffer | null;
     if (method === 0) { total += packed; data = buf.subarray(start, start + packed); }
     else if (method === 8) {
       try { data = await inflateRaw(buf.subarray(start, start + packed), { maxOutputLength: MAX_ZIP_UNPACKED - total + 1 }); total += data.length; }
@@ -293,7 +293,7 @@ function discoverAgentFiles(opts?: { home?: string, extraRoots?: string[] }) {
     for (const entry of safeList(root)) {
       if (skip.has(entry) || entry.startsWith('.')) continue;
       const dir = path.join(root, entry);
-      let isDir = false;
+      let isDir: boolean;
       try { isDir = fs.statSync(dir).isDirectory(); } catch (_) { continue; }
       if (!isDir) continue;
       for (const name of ['CLAUDE.md', 'AGENTS.md', 'CLAUDE.local.md', 'CODEX.md', 'GEMINI.md']) {
