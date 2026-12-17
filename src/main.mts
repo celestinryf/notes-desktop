@@ -207,6 +207,7 @@ function main() {
   let update: UpdateCheck | null = null;
   let updateChecking: Promise<UpdateCheck> | null = null;
   let updateApplying: Promise<{ ok: boolean; error: string | null }> | null = null;
+  let updateRunning = false;
   let updateStatusPending = false;
   const updateNotices: string[] = [];
   let lastVisibleAt = Date.now();
@@ -282,13 +283,17 @@ function main() {
   function maybeRelaunchForUpdate() {
     clearTimeout(updateRetryTimer);
     const target = pendingUpdate();
-    if (!UPDATES || updateApplying || leaveGuard.leaving() || !target || (release && !release.installsInPlace)) return;
+    if (!UPDATES || updateApplying || quitting || !target || (release && !release.installsInPlace)) return;
+    if (leaveGuard.leaving()) { retryRelaunchLater(); return; }
     if (updateRelaunchBlockedBy(target)) retryRelaunchLater();
     else applyUpdate({ visible: false, auto: true }).catch(() => {});
   }
 
   function applyUpdate(opts: { visible: boolean; auto?: boolean }): Promise<{ ok: boolean; error: string | null }> {
-    if (!updateApplying) updateApplying = launchUpdate(opts).then((res) => { if (!res.ok) updateApplying = null; return res; });
+    if (!updateApplying) {
+      updateRunning = true;
+      updateApplying = launchUpdate(opts).then((res) => { if (!res.ok) updateApplying = null; return res; }).finally(() => { updateRunning = false; });
+    }
     return updateApplying;
   }
 
@@ -665,7 +670,7 @@ function main() {
 
   const windowIsShown = () => !!win && !win.isDestroyed() && win.isVisible();
   let control: ControlServer | null = null;
-  const leaveGuard = createLeaveGuard(() => quitting);
+  const leaveGuard = createLeaveGuard(() => quitting || updateRunning);
   function tellUser(text: string) {
     if (win && !win.isDestroyed() && win.isVisible()) { win.webContents.send('app:notice', text); return; }
     if (process.env.NOTES_APP_DRY_NOTIFY === '1' || !Notification.isSupported()) return;
