@@ -1913,8 +1913,11 @@ test('live share: the app hosts a note; another participant over HTTP sees edits
   await waitFor('stored', () => findNote('Gamma (copy)').body === 'shared v3 from the other side');
   const bad = await new Promise((resolve) => http.get(local.replace(/[0-9a-f]{32}$/, '0'.repeat(32)), (res) => { res.resume(); resolve(res.statusCode); }));
   assert.equal(bad, 404);
+  let ended = false;
+  es.on('close', () => { ended = true; });
   await page.click('#liveStopBtn');
   await waitFor('flag cleared', () => !findNote('Gamma (copy)').live);
+  await waitFor('the participant stream ended', () => ended);
   await waitForDom(() => document.getElementById('liveRow').classList.contains('hidden'));
   es.destroy();
   assert.equal(findNote('Gamma (copy)').body, 'shared v3 from the other side');
@@ -2182,7 +2185,7 @@ test('books: a folder becomes a book with page tabs; pages turn, get added and r
   await page.click('#bookNextBtn');
   await waitForDom((id) => document.querySelector('#bookTabs .book-tab.is-active') && document.querySelector('#bookTabs .book-tab.is-active').dataset.id === id, two.id);
   await page.keyboard.press('ControlOrMeta+PageDown');
-  await waitForDom(() => document.getElementById('titleInput').value === 'Chapter 3', three.id);
+  await waitForDom(() => document.getElementById('titleInput').value === 'Chapter 3');
   assert.equal(await page.evaluate(() => document.getElementById('bookNextBtn').disabled), true);
   await page.keyboard.press('ControlOrMeta+PageUp');
   await waitForDom(() => document.getElementById('titleInput').value === 'Chapter 2');
@@ -2836,7 +2839,7 @@ test('the folder view shows ten notes of a long folder and a "See N more" row; i
   await page.click('.nav-item[data-view="all"]');
   const wasTree = await page.$eval('#listModeSeg button[data-mode="tree"]', (b) => b.classList.contains('is-on'));
   const folderRow = `.note-tree .tree-folder[data-id="${folderId}"]`;
-  const notesShown = () => page.$$eval('.note-tree .tree-note', (rows) => rows.filter((r) => r.closest('.tree-children') && r.textContent.startsWith('Entry')).length, folderId);
+  const notesShown = () => page.$$eval('.note-tree .tree-note', (rows) => rows.filter((r) => r.closest('.tree-children') && r.textContent.startsWith('Entry')).length);
   const moreText = async () => { const m = await page.$('.note-tree .tree-more'); return m ? (await m.textContent()).trim() : null; };
   try {
     if (!wasTree) await page.click('#listModeSeg button[data-mode="tree"]');
