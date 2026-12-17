@@ -25,10 +25,16 @@ test('a bare ts-expect-error above a typing gap is allowed', async () => {
   assert.deepEqual(await rulesFor("// @ts-expect-error\nexport const a: number = 'x';\n", 'src/probe.mts'), []);
 });
 
+const usesDocument = "'use strict';\nmodule.exports = () => document.title;\n";
+
 test('test files may use browser globals inside page callbacks, other scripts may not', async () => {
-  const code = "'use strict';\nmodule.exports = () => document.title;\n";
-  assert.deepEqual(await rulesFor(code, 'test/ui.test.js'), []);
-  assert.deepEqual(await rulesFor(code, 'scripts/make-icons.js'), ['no-undef']);
+  assert.deepEqual(await rulesFor(usesDocument, 'test/ui.test.js'), []);
+  assert.deepEqual(await rulesFor(usesDocument, 'scripts/make-icons.js'), ['no-undef']);
+});
+
+test('unit tests and test helpers run in Node, so a browser global there is flagged', async () => {
+  assert.deepEqual(await rulesFor(usesDocument, 'test/unit/probe.test.js'), ['no-undef']);
+  assert.deepEqual(await rulesFor(usesDocument, 'test/helpers/tmp.js'), ['no-undef']);
 });
 
 test('require is allowed in a CommonJS script', async () => {
