@@ -25,7 +25,7 @@ function fakeHost(rows) {
     getRemote: () => remote,
     setRemote: async (url) => { calls.remote.push(url); remote = url; },
     update: async () => { calls.update++; return host.updateResult || { ok: true, error: null }; },
-    restart: () => { calls.restart++; },
+    restart: () => { calls.restart++; return host.restartResult || { ok: true, error: null }; },
   });
 }
 
@@ -253,16 +253,19 @@ test('the server writes its port and token to control.json, answers over TCP, an
   const dataDir = tmpDir('notes-control-');
   const server = await startControl({ dataDir, host, version: '1.2.3' });
   const file = path.join(dataDir, CONTROL_FILE);
-  const written = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.deepEqual(Object.keys(written).sort(), ['pid', 'port', 'token', 'version']);
-  assert.equal(written.port, server.port);
-  assert.equal(written.pid, process.pid);
-  assert.equal(written.version, '1.2.3');
-  assert.match(written.token, /^[0-9a-f]{64}$/);
-  assert.deepEqual(readEndpoint(dataDir), { port: server.port, token: server.token });
-  const reply = await sendRequest(readEndpoint(dataDir), 'status', {});
-  assert.deepEqual(reply, { ok: true, result: { version: '9.9.9', notes: 1 } });
-  await server.close();
+  try {
+    const written = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(Object.keys(written).sort(), ['pid', 'port', 'token', 'version']);
+    assert.equal(written.port, server.port);
+    assert.equal(written.pid, process.pid);
+    assert.equal(written.version, '1.2.3');
+    assert.match(written.token, /^[0-9a-f]{64}$/);
+    assert.deepEqual(readEndpoint(dataDir), { port: server.port, token: server.token });
+    const reply = await sendRequest(readEndpoint(dataDir), 'status', {});
+    assert.deepEqual(reply, { ok: true, result: { version: '9.9.9', notes: 1 } });
+  } finally {
+    await server.close();
+  }
   assert.equal(fs.existsSync(file), false);
   assert.equal(fs.readdirSync(dataDir).length, 0);
 });
@@ -273,14 +276,18 @@ test('the control file is readable only by its owner on systems that have file m
   });
 });
 
-test('two servers get different tokens, and the first one closing leaves the second one\'s control file in place', async () => {
+test('two servers get different tokens, and the first one closing leaves the control file of the second in place', async () => {
   const dataDir = tmpDir('notes-control-');
   const first = await startControl({ dataDir, host: fakeHost([]) });
   const second = await startControl({ dataDir, host: fakeHost([]) });
-  assert.notEqual(first.token, second.token);
-  await first.close();
-  assert.deepEqual(readEndpoint(dataDir), { port: second.port, token: second.token });
-  await second.close();
+  try {
+    assert.notEqual(first.token, second.token);
+    await first.close();
+    assert.deepEqual(readEndpoint(dataDir), { port: second.port, token: second.token });
+  } finally {
+    await first.close();
+    await second.close();
+  }
   assert.equal(fs.existsSync(path.join(dataDir, CONTROL_FILE)), false);
 });
 
@@ -435,7 +442,8 @@ test('a command that never finishes is answered with a timeout error once the co
   host.update = () => new Promise(() => {});
   await withServer(host, async ({ endpoint }) => {
     const reply = await sendRequest(endpoint, 'app.update', {});
-    assert.deepEqual(reply, { ok: false, error: 'The command took too long.' });
+    assert.equal(reply.ok, false);
+    assert.match(reply.error, /taking too long and may still finish inside Notes/);
     assert.equal((await sendRequest(endpoint, 'ping', {})).ok, true);
   }, { commandMs: 200 });
 });
@@ -459,5 +467,67 @@ test('an HTTP request that carries the real token is still refused, because the 
     const text = await rawExchange(endpoint.port, 'POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: ' + body.length + '\r\n\r\n' + body + '\n');
     assert.equal(JSON.parse(text).ok, false);
     assert.deepEqual(host.calls.remote, []);
+  });
+});
+
+test('app.restart says why when Notes cannot restart, instead of claiming it is restarting', async () => {
+  const host = fakeHost([]);
+  host.restartResult = { ok: false, error: 'Notes is already quitting.' };
+  assert.deepEqual(await ask(host, 'app.restart', {}), { ok: false, error: 'Notes is already quitting.' });
+  host.restartResult = { ok: false, error: null };
+  assert.equal((await ask(host, 'app.restart', {})).error, 'Notes could not restart.');
+});
+
+test('startControl closes the socket it opened when it cannot write control.json, and rejects with the cause', async () => {
+  const dataDir = tmpDir('notes-control-');
+  const blocker = path.join(dataDir, 'not-a-folder');
+  fs.writeFileSync(blocker, 'a file where the data folder should be');
+  const created = [];
+  const original = net.createServer;
+  net.createServer = (...args) => { const server = original.apply(net, args); created.push(server); return server; };
+  try {
+    await assert.rejects(startControl({ dataDir: path.join(blocker, 'inner'), host: fakeHost([]) }));
+  } finally {
+    net.createServer = original;
+  }
+  assert.equal(created.length, 1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(created[0].listening, false);
+});
+
+test('retire removes control.json and stops accepting connections, while a reply already in flight is still delivered', async () => {
+  const host = fakeHost([]);
+  host.update = async () => { await pause(300); return { ok: true, error: null }; };
+  const dataDir = tmpDir('notes-control-');
+  const server = await startControl({ dataDir, host });
+  try {
+    const inFlight = sendRequest({ port: server.port, token: server.token }, 'app.update', {});
+    await pause(80);
+    server.retire();
+    assert.equal(fs.existsSync(path.join(dataDir, CONTROL_FILE)), false);
+    const refused = await new Promise((resolve) => {
+      const socket = net.connect({ host: '127.0.0.1', port: server.port });
+      socket.on('connect', () => { socket.destroy(); resolve(false); });
+      socket.on('error', () => resolve(true));
+    });
+    assert.equal(refused, true);
+    assert.deepEqual(await inFlight, { ok: true, result: { restarting: true } });
+  } finally {
+    await server.close();
+  }
+});
+
+test('close can be called twice and always resolves', async () => {
+  const server = await startControl({ dataDir: tmpDir('notes-control-'), host: fakeHost([]) });
+  await server.close();
+  await server.close();
+});
+
+test('a client that closes its sending side right after the request still gets the answer to a slow command', async () => {
+  const host = fakeHost([]);
+  host.update = async () => { await pause(300); return { ok: true, error: null }; };
+  await withServer(host, async ({ endpoint }) => {
+    const text = await rawExchange(endpoint.port, JSON.stringify({ token: endpoint.token, command: 'app.update', args: {} }) + '\n');
+    assert.deepEqual(JSON.parse(text), { ok: true, result: { restarting: true } });
   });
 });

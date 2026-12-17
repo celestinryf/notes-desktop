@@ -20,7 +20,7 @@ type ControlHost = {
   getRemote: () => string,
   setRemote: (url: string) => Promise<void>,
   update: () => Promise<{ ok: boolean, error: string | null }>,
-  restart: () => void,
+  restart: () => { ok: boolean, error: string | null },
 };
 type Candidate = { id: string, title: string, path: string | null };
 type Failure = { ok: false, error: string, candidates?: Candidate[] };
@@ -101,8 +101,8 @@ const COMMANDS: Record<string, { description: string, args: string, run: Command
     description: 'Quit Notes the normal way, saving everything first, and start it again with the code on disk. Answers before Notes quits.',
     args: '{}',
     run: (_args, host) => {
-      host.restart();
-      return done({ restarting: true });
+      const restart = host.restart();
+      return restart.ok ? done({ restarting: true }) : fail(restart.error || 'Notes could not restart.');
     },
   },
   'history.remote.get': { description: 'The git remote the version history is pushed to.', args: '{}', run: (_args, host) => done({ remote: host.getRemote() }) },
@@ -144,7 +144,7 @@ type Limits = { requestMs: number, commandMs: number };
 
 function answerWithin(work: Promise<Reply>, ms: number): Promise<Reply> {
   let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<Reply>((resolve) => { timer = setTimeout(() => resolve(fail('The command took too long.')), ms); });
+  const late = new Promise<Reply>((resolve) => { timer = setTimeout(() => resolve(fail('The command is taking too long and may still finish inside Notes; check status before trying again.')), ms); });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
@@ -177,34 +177,49 @@ function ownsControlFile(file: string, token: string) {
   }
 }
 
-type ControlServer = { port: number, token: string, close: () => Promise<void> };
+type ControlServer = { port: number, token: string, retire: () => void, close: () => Promise<void> };
+
+function publishEndpoint(file: string, port: number, token: string, version: string) {
+  const pending = file + '.' + process.pid + '.tmp';
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.rmSync(pending, { force: true });
+  fs.writeFileSync(pending, JSON.stringify({ port, token, pid: process.pid, version }), { mode: 0o600, flag: 'wx' });
+  fs.renameSync(pending, file);
+}
 
 async function startControl(options: { dataDir: string, host: ControlHost, token?: string, version?: string, requestMs?: number, commandMs?: number }): Promise<ControlServer> {
   const token = options.token || crypto.randomBytes(32).toString('hex');
+  const limits = { requestMs: options.requestMs || REQUEST_TIMEOUT_MS, commandMs: options.commandMs || COMMAND_TIMEOUT_MS };
   const open = new Set<net.Socket>();
-  const server = net.createServer((socket) => {
+  const server = net.createServer({ allowHalfOpen: true }, (socket) => {
     open.add(socket);
     socket.on('close', () => open.delete(socket));
-    serveConnection(socket, token, options.host, { requestMs: options.requestMs || REQUEST_TIMEOUT_MS, commandMs: options.commandMs || COMMAND_TIMEOUT_MS });
+    serveConnection(socket, token, options.host, limits);
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); });
   });
+  const closed = new Promise<void>((resolve) => { server.once('close', () => resolve()); });
   const address = server.address();
   if (!address || typeof address === 'string') { server.close(); throw new Error('The control channel could not read its port.'); }
   const file = path.join(options.dataDir, CONTROL_FILE);
-  const pending = file + '.' + process.pid + '.tmp';
-  fs.mkdirSync(options.dataDir, { recursive: true });
-  fs.rmSync(pending, { force: true });
-  fs.writeFileSync(pending, JSON.stringify({ port: address.port, token, pid: process.pid, version: options.version || '' }), { mode: 0o600, flag: 'wx' });
-  fs.renameSync(pending, file);
-  const close = () => new Promise<void>((resolve) => {
+  try {
+    publishEndpoint(file, address.port, token, options.version || '');
+  } catch (err) {
+    server.close();
+    throw err;
+  }
+  const retire = () => {
     if (ownsControlFile(file, token)) fs.rmSync(file, { force: true });
-    server.close(() => resolve());
+    server.close();
+  };
+  const close = () => {
+    retire();
     for (const socket of open) socket.destroy();
-  });
-  return { port: address.port, token, close };
+    return closed;
+  };
+  return { port: address.port, token, retire, close };
 }
 
 export { COMMAND_NAMES, parseHistoryRemote, handleLine, startControl };

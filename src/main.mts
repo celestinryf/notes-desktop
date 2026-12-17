@@ -664,7 +664,7 @@ function main() {
 
   const windowIsShown = () => !!win && !win.isDestroyed() && win.isVisible();
   let control: ControlServer | null = null;
-  let leavingForControl = false;
+  let restartScheduled = false;
   function tellUser(text: string) {
     if (win && !win.isDestroyed() && win.isVisible()) { win.webContents.send('app:notice', text); return; }
     if (process.env.NOTES_APP_DRY_NOTIFY === '1' || !Notification.isSupported()) return;
@@ -675,18 +675,16 @@ function main() {
     notes: () => store.notes.map((n) => ({ id: n.id, title: H.deriveTitle(n), path: n.filePath, kind: n.fileKind, trashed: n.trashedAt !== null, keepOutOfHistory: n.keepOutOfHistory })),
     setKeepOut: (id, on) => { store.setKeepOutOfHistory(id, on); fanReloaded({ reason: 'control', id }); },
     update: async () => {
-      if (leavingForControl) return { ok: false, error: 'Notes is already restarting.' };
-      leavingForControl = true;
-      await refreshAnyUpdate();
-      const result = await applyUpdate({ visible: windowIsShown() });
-      if (!result.ok) leavingForControl = false;
-      return result;
+      if (quitting || restartScheduled) return { ok: false, error: 'Notes is already quitting.' };
+      if (release) await refreshAnyUpdate();
+      return applyUpdate({ visible: windowIsShown() });
     },
     restart: () => {
-      if (leavingForControl) return;
-      leavingForControl = true;
+      if (quitting || restartScheduled) return { ok: false, error: 'Notes is already quitting.' };
       app.relaunch({ args: (app.isPackaged ? [] : [APP_ROOT]).concat(windowIsShown() ? [] : ['--hidden']) });
+      restartScheduled = true;
       setTimeout(() => { quitting = true; app.quit(); }, RESTART_REPLY_GRACE_MS);
+      return { ok: true, error: null };
     },
     getRemote: () => store.settings.gitRemote,
     setRemote: async (url) => {
@@ -1961,6 +1959,7 @@ function main() {
 
   app.on('before-quit', (e) => {
     quitting = true;
+    if (control) control.retire();
     if (quitPrepared) return;
     quitPrepared = true;
     e.preventDefault();
