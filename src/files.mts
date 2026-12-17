@@ -257,6 +257,12 @@ function pathKey(p: string) {
   return path.resolve(String(p)).replace(/\//g, '\\').toLowerCase();
 }
 
+function sameFileOnDisk(a: string, b: string) {
+  const first = fs.statSync(a, { bigint: true });
+  const second = fs.statSync(b, { bigint: true });
+  return first.dev === second.dev && first.ino === second.ino;
+}
+
 function discoverAgentFiles(opts?: { home?: string, extraRoots?: string[] }) {
   opts = opts || {};
   const home = opts.home || os.homedir();
@@ -273,7 +279,7 @@ function discoverAgentFiles(opts?: { home?: string, extraRoots?: string[] }) {
   add(path.join(claudeDir, 'CLAUDE.md'), 'CLAUDE.md — global (same file as AGENTS.md)');
   try {
     const a = path.join(claudeDir, 'AGENTS.md'), c = path.join(claudeDir, 'CLAUDE.md');
-    if (fs.existsSync(a) && fs.existsSync(c) && fs.statSync(a).ino !== fs.statSync(c).ino) add(a, 'AGENTS.md — global');
+    if (fs.existsSync(a) && fs.existsSync(c) && !sameFileOnDisk(a, c)) add(a, 'AGENTS.md — global');
   } catch (_) {  }
   add(path.join(home, '.codex', 'AGENTS.md'), 'AGENTS.md — Codex global');
   for (const sub of ['commands', 'output-styles', 'rules', 'agents']) {
@@ -301,7 +307,7 @@ function discoverAgentFiles(opts?: { home?: string, extraRoots?: string[] }) {
         if (fs.existsSync(p)) {
           const other = name === 'CLAUDE.md' ? path.join(dir, 'AGENTS.md') : null;
           let dup = false;
-          try { if (other && fs.existsSync(other) && fs.statSync(other).ino === fs.statSync(p).ino) dup = true; } catch (_) {  }
+          try { if (other && fs.existsSync(other) && sameFileOnDisk(other, p)) dup = true; } catch (_) {  }
           add(p, name + ' — ' + entry + (dup ? ' (same file as AGENTS.md)' : ''));
         }
       }
