@@ -1752,30 +1752,41 @@ test('locking: a password locks the note, the file holds no plaintext, wrong pas
   await page.fill('#lockScreenPassword', lockPassword);
   await page.keyboard.press('Enter');
   await waitForDom(() => document.getElementById('lockScreen').classList.contains('hidden'));
-  await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; global.__hideListeners = w.listeners('hide'); w.removeAllListeners('hide'); });
   try {
+    await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; global.__hideListeners = w.rawListeners('hide'); w.removeAllListeners('hide'); });
     await page.evaluate(() => window.notesApi.app.hide());
     await waitFor('hidden without a hide event, as macOS does for a window off screen', () => app.evaluate(({ BrowserWindow }) => !BrowserWindow.getAllWindows()[0].isVisible()));
     await waitForDom(() => !document.getElementById('lockScreen').classList.contains('hidden'));
   } finally {
-    await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; for (const l of global.__hideListeners) w.on('hide', l); w.showInactive(); });
+    await app.evaluate(({ BrowserWindow }) => {
+      const w = BrowserWindow.getAllWindows()[0];
+      const saved = global.__hideListeners || [];
+      delete global.__hideListeners;
+      if (!w || w.isDestroyed()) return;
+      for (const l of saved) w.on('hide', l);
+      w.showInactive();
+    });
   }
   await page.waitForSelector('#lockScreen:not(.hidden)', { timeout: 8000 });
   await page.fill('#lockScreenPassword', lockPassword);
   await page.keyboard.press('Enter');
   await waitForDom(() => document.getElementById('lockScreen').classList.contains('hidden'));
-  const flushReplies = await app.evaluate(async ({ BrowserWindow, ipcMain }) => {
+  const flushRepliesAfter = (events) => app.evaluate(async ({ BrowserWindow, ipcMain }, events) => {
     const w = BrowserWindow.getAllWindows()[0];
+    const id = w.webContents.id;
     let replies = 0;
-    const count = () => { replies++; };
+    const count = (e) => { if (e.sender.id === id) replies++; };
     ipcMain.on('app:flush-done', count);
-    w.emit('hide');
-    w.emit('hide');
-    await new Promise((r) => setTimeout(r, 1500));
-    ipcMain.removeListener('app:flush-done', count);
+    try {
+      for (const event of events) w.emit(event);
+      await new Promise((r) => setTimeout(r, 2500));
+    } finally {
+      ipcMain.removeListener('app:flush-done', count);
+    }
     return replies;
-  });
-  assert.equal(flushReplies, 1, 'two hides at once flush the editor once, so one reply cannot end the wait for another flush');
+  }, events);
+  assert.equal(await flushRepliesAfter(['hide', 'hide']), 1, 'two hides at once flush the editor once, so one reply cannot end the wait for another flush');
+  assert.equal(await flushRepliesAfter(['hide', 'show', 'hide']), 2, 'a hide after the window showed again flushes again, so an edit made in between is saved before any relock');
   await clickTool('#lockBtn');
   await page.waitForSelector('#lockMenu:not(.hidden)');
   await page.click('#lockMenu [data-action="remove"]');

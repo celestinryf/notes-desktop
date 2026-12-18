@@ -211,6 +211,7 @@ function main() {
   let updateStatusPending = false;
   const updateNotices: string[] = [];
   let lastVisibleAt = Date.now();
+  let windowShows = 0;
   let updateRetryTimer: NodeJS.Timeout | undefined;
 
   const autoUpdate = () => store.settings.autoUpdate;
@@ -441,7 +442,7 @@ function main() {
       e.preventDefault();
       hideWindow();
     });
-    w.on('show', () => { lastVisibleAt = Date.now(); trace.write('window-show'); });
+    w.on('show', () => { windowShows++; lastVisibleAt = Date.now(); trace.write('window-show'); });
     w.on('hide', () => { lastVisibleAt = Date.now(); trace.write('window-hide'); });
 
     const persistBounds = () => {
@@ -534,6 +535,7 @@ function main() {
     retryLoadIfBlocked();
     const w = win && !win.isDestroyed() ? win : createWindow();
     if (w.isMinimized()) w.restore();
+    windowShows++;
     if (SHOW_INACTIVE) {
       w.showInactive();
     } else {
@@ -766,14 +768,23 @@ function main() {
   handle('lock:unlock', (_e, id, password) => store.unlockNote(id, password));
   handle('lock:relock', (_e, id) => { store.relock(id); return store.publicNote(store.get(id)); });
   handle('lock:remove', (_e, id, password) => store.removeLock(id, password));
-  let relocking: Promise<void> | null = null;
+  let relocking: { shows: number; again: boolean } | null = null;
   function relockOnHide() {
-    relocking ??= flushWindow(win, 800).then(() => {
-      if (win && !win.isDestroyed() && win.isVisible()) return;
+    if (relocking) {
+      if (relocking.shows !== windowShows) relocking.again = true;
+      return;
+    }
+    const pass = { shows: windowShows, again: false };
+    relocking = pass;
+    flushWindow(win, 800).then(() => {
+      if (pass.again || (win && !win.isDestroyed() && win.isVisible())) return;
       flushStore();
       const ids = store.relockAll();
       if (ids.length && win && !win.isDestroyed()) win.webContents.send('lock:relocked', ids);
-    }).finally(() => { relocking = null; });
+    }).finally(() => {
+      relocking = null;
+      if (pass.again) relockOnHide();
+    });
   }
   function fanReloaded(payload: { reason: string; id?: string }) {
     if (win && !win.isDestroyed()) win.webContents.send('notes:reloaded', payload);
