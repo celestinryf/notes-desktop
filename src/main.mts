@@ -212,6 +212,11 @@ function main() {
   const updateNotices: string[] = [];
   let lastVisibleAt = Date.now();
   let windowShows = 0;
+  let relocking: { shows: number; again: boolean } | null = null;
+  function noteWindowShown() {
+    windowShows++;
+    if (relocking) relocking.again = false;
+  }
   let updateRetryTimer: NodeJS.Timeout | undefined;
 
   const autoUpdate = () => store.settings.autoUpdate;
@@ -442,7 +447,7 @@ function main() {
       e.preventDefault();
       hideWindow();
     });
-    w.on('show', () => { windowShows++; lastVisibleAt = Date.now(); trace.write('window-show'); });
+    w.on('show', () => { noteWindowShown(); lastVisibleAt = Date.now(); trace.write('window-show'); });
     w.on('hide', () => { lastVisibleAt = Date.now(); trace.write('window-hide'); });
 
     const persistBounds = () => {
@@ -535,7 +540,7 @@ function main() {
     retryLoadIfBlocked();
     const w = win && !win.isDestroyed() ? win : createWindow();
     if (w.isMinimized()) w.restore();
-    windowShows++;
+    noteWindowShown();
     if (SHOW_INACTIVE) {
       w.showInactive();
     } else {
@@ -768,7 +773,6 @@ function main() {
   handle('lock:unlock', (_e, id, password) => store.unlockNote(id, password));
   handle('lock:relock', (_e, id) => { store.relock(id); return store.publicNote(store.get(id)); });
   handle('lock:remove', (_e, id, password) => store.removeLock(id, password));
-  let relocking: { shows: number; again: boolean } | null = null;
   function relockOnHide() {
     if (relocking) {
       if (relocking.shows !== windowShows) relocking.again = true;

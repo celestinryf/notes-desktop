@@ -1787,6 +1787,7 @@ test('locking: a password locks the note, the file holds no plaintext, wrong pas
   }, events);
   assert.equal(await flushRepliesAfter(['hide', 'hide']), 1, 'two hides at once flush the editor once, so one reply cannot end the wait for another flush');
   assert.equal(await flushRepliesAfter(['hide', 'show', 'hide']), 2, 'a hide after the window showed again flushes again, so an edit made in between is saved before any relock');
+  assert.equal(await flushRepliesAfter(['hide', 'show', 'hide', 'show']), 1, 'a show after the second hide cancels the second flush, so no flush starts while the window is visible and misses a later edit');
   await clickTool('#lockBtn');
   await page.waitForSelector('#lockMenu:not(.hidden)');
   await page.click('#lockMenu [data-action="remove"]');
