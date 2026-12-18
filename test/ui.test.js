@@ -77,14 +77,17 @@ const revealRow = (match) => page.evaluate(async (m) => {
 const clickRow = async (text) => { await revealRow({ text }); await page.click('.note-row:has-text(' + JSON.stringify(text) + ')'); };
 const clickRowById = async (id) => { await revealRow({ id }); await page.click('.note-row[data-id="' + id + '"]'); };
 
-test.before(async () => {
-  ({ ALL_HINTS, HINT } = await import('../src/renderer/hints.ts'));
-  fs.writeFileSync(notesFile, JSON.stringify({ settings: { hotkey: 'Control+Alt+Shift+F8', openAtLogin: false, theme: 'light', editorWidth: 0, columnLayout: 3, listMode: 'list', listLayout: 1, hintsShown: [HINT.palette] }, notes: [] }));
-  app = await electron.launch({
+const recordRendererErrors = (view) => {
+  view.on('console', (m) => { if (m.type() === 'error') rendererErrors.push(duringTest(m.text())); });
+  view.on('pageerror', (e) => rendererErrors.push(duringTest('pageerror: ' + e.message)));
+};
+
+async function launchNotes(dir) {
+  return electron.launch({
     executablePath: ELECTRON_PATH,
     args: [ROOT, '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
     env: Object.assign({}, process.env, {
-      NOTES_APP_DATA_DIR: dataDir, NOTES_APP_NO_LOGIN_ITEM: '1', NOTES_APP_GIT_DEBOUNCE_MS: '300', NOTES_APP_INACTIVE: '1', NOTES_APP_GHOST: '1', NOTES_APP_DRY_DICTATE: '1', NOTES_APP_DRY_PRINT: '1', NOTES_APP_DRY_NOTIFY: '1', NOTES_APP_DRY_SPEECH: '1', NOTES_APP_REMINDER_TICK_MS: '300',
+      NOTES_APP_DATA_DIR: dir, NOTES_APP_NO_LOGIN_ITEM: '1', NOTES_APP_GIT_DEBOUNCE_MS: '300', NOTES_APP_INACTIVE: '1', NOTES_APP_GHOST: '1', NOTES_APP_DRY_DICTATE: '1', NOTES_APP_DRY_PRINT: '1', NOTES_APP_DRY_NOTIFY: '1', NOTES_APP_DRY_SPEECH: '1', NOTES_APP_REMINDER_TICK_MS: '300',
       NOTES_APP_CLAUDE_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-claude.js'),
       NOTES_APP_AGENT_HOME: agentHome,
       ANTHROPIC_API_KEY: 'sk-ant-test-must-not-reach-the-agent',
@@ -95,9 +98,14 @@ test.before(async () => {
       NOTES_APP_TEX_DIR: path.join(ROOT, 'test', 'fixtures', 'fake-tex'),
     }),
   });
+}
+
+test.before(async () => {
+  ({ ALL_HINTS, HINT } = await import('../src/renderer/hints.ts'));
+  fs.writeFileSync(notesFile, JSON.stringify({ settings: { hotkey: 'Control+Alt+Shift+F8', openAtLogin: false, theme: 'light', editorWidth: 0, columnLayout: 3, listMode: 'list', listLayout: 1, hintsShown: [HINT.palette] }, notes: [] }));
+  app = await launchNotes(dataDir);
   page = await app.firstWindow();
-  page.on('console', (m) => { if (m.type() === 'error') rendererErrors.push(duringTest(m.text())); });
-  page.on('pageerror', (e) => rendererErrors.push(duringTest('pageerror: ' + e.message)));
+  recordRendererErrors(page);
   await page.waitForSelector('#app');
   const size = await app.evaluate(({ BrowserWindow, screen }) => { const w = BrowserWindow.getAllWindows()[0]; w.setSize(1100, 720); return { window: w.getBounds(), workArea: screen.getPrimaryDisplay().workArea }; });
   assert.deepEqual([size.window.width, size.window.height], [1100, Math.min(720, size.workArea.height)], 'every test sees the default window, only as short as macOS keeps it on a small screen: ' + JSON.stringify(size));
@@ -3766,6 +3774,42 @@ test('control channel: a script finds a note, keeps it out of history and back i
   assert.equal(cleared.code, 0, cleared.err);
   await waitForDom(() => /An agent cleared the history remote/.test(document.getElementById('toast').textContent));
   assert.ok(fs.existsSync(path.join(dataDir, 'control.json')));
+});
+
+test('tray: on a Mac a click leaves the window alone so the menu can be used, elsewhere it shows the window; Quit Notes ends the app', { timeout: 60000 }, async () => {
+  const dir = tmpDir('notes-ui-tray-');
+  fs.writeFileSync(path.join(dir, 'notes.json'), JSON.stringify({ settings: { hotkey: 'Control+Alt+Shift+F7', openAtLogin: false }, notes: [] }));
+  const own = await launchNotes(dir);
+  const proc = own.process();
+  try {
+    const ownPage = await own.firstWindow();
+    recordRendererErrors(ownPage);
+    await ownPage.waitForSelector('#app');
+    const visible = () => own.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible());
+    await waitFor('the window is shown', visible, 15000);
+    await own.evaluate(({ Tray }) => {
+      const real = Tray.prototype.setContextMenu;
+      Tray.prototype.setContextMenu = function (menu) { global.__tray = { icon: this, menu }; return real.call(this, menu); };
+    });
+    await ownPage.evaluate(() => window.notesApi.settings.set({ theme: 'dark' }));
+    await waitFor('the tray menu was rebuilt', () => own.evaluate(() => !!global.__tray));
+    for (const press of ['click', 'double-click']) {
+      await ownPage.evaluate(() => window.notesApi.app.hide());
+      await waitFor('the window is hidden', async () => !(await visible()));
+      await own.evaluate((_electron, name) => { global.__tray.icon.emit(name); }, press);
+      assert.equal(await visible(), !MAC, 'a ' + press + ' on the tray icon');
+    }
+    const offersQuit = await own.evaluate(() => {
+      const quit = global.__tray.menu.items.find((i) => i.label === 'Quit Notes');
+      if (quit) setTimeout(() => quit.click(), 50);
+      return !!quit;
+    });
+    assert.ok(offersQuit, 'the tray menu has Quit Notes');
+    await waitFor('Quit Notes in the tray menu ends the app', () => proc.exitCode !== null || proc.signalCode !== null, 20000);
+    assert.equal(proc.exitCode, 0, 'Notes quits cleanly');
+  } finally {
+    if (proc.exitCode === null) await quitApp(own);
+  }
 });
 
 test('no renderer errors were logged during the run', () => {

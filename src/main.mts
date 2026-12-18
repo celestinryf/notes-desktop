@@ -666,8 +666,10 @@ function main() {
 
   function createTray() {
     tray = new Tray(iconImage());
-    tray.on('click', toggleWindow);
-    tray.on('double-click', showWindow);
+    if (!ON_MAC) {
+      tray.on('click', toggleWindow);
+      tray.on('double-click', showWindow);
+    }
     refreshTray();
   }
 
