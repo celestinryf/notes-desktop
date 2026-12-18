@@ -50,13 +50,23 @@ test('relativeTime past a week prints exactly what toLocaleDateString prints, in
   }
 });
 
-test('relativeTime with a kept formatter is many times faster than toLocaleDateString', () => {
-  const now = new Date(2026, 9, 13, 12, 0).getTime();
+test('relativeTime keeps one formatter per date style: 5000 dates over many years build exactly two', () => {
+  const before = process.env.TZ;
+  const now = Date.UTC(2026, 9, 13, 12, 0);
   const dates = Array.from({ length: 5000 }, (_, i) => now - (8 + i) * 86400e3);
-  const timed = (fn) => { fn(dates[0]); const started = process.hrtime.bigint(); for (const ts of dates) fn(ts); return Number(process.hrtime.bigint() - started) / 1e6; };
-  const kept = timed((ts) => H.relativeTime(ts, now));
-  const fresh = timed((ts) => new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }));
-  assert.ok(kept * 5 < fresh, 'kept ' + kept.toFixed(1) + ' ms, toLocaleDateString ' + fresh.toFixed(1) + ' ms');
+  const Real = Intl.DateTimeFormat;
+  let built = 0;
+  try {
+    process.env.TZ = 'Pacific/Kiritimati';
+    H.relativeTime(dates[0], now);
+    process.env.TZ = 'Pacific/Honolulu';
+    Intl.DateTimeFormat = class extends Real { constructor(...args) { super(...args); built++; } };
+    for (const ts of dates) H.relativeTime(ts, now);
+  } finally {
+    Intl.DateTimeFormat = Real;
+    if (before === undefined) delete process.env.TZ; else process.env.TZ = before;
+  }
+  assert.equal(built, 2, 'one formatter for this year and one for earlier years, after the time zone change emptied the kept ones');
 });
 
 test('relativeTime and formatWhen follow a change of time zone while the process runs', () => {
