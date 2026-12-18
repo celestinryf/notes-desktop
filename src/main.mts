@@ -766,13 +766,14 @@ function main() {
   handle('lock:unlock', (_e, id, password) => store.unlockNote(id, password));
   handle('lock:relock', (_e, id) => { store.relock(id); return store.publicNote(store.get(id)); });
   handle('lock:remove', (_e, id, password) => store.removeLock(id, password));
+  let relocking: Promise<void> | null = null;
   function relockOnHide() {
-    flushWindow(win, 800).then(() => {
+    relocking ??= flushWindow(win, 800).then(() => {
       if (win && !win.isDestroyed() && win.isVisible()) return;
       flushStore();
       const ids = store.relockAll();
       if (ids.length && win && !win.isDestroyed()) win.webContents.send('lock:relocked', ids);
-    });
+    }).finally(() => { relocking = null; });
   }
   function fanReloaded(payload: { reason: string; id?: string }) {
     if (win && !win.isDestroyed()) win.webContents.send('notes:reloaded', payload);

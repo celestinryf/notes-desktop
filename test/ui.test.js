@@ -1764,6 +1764,18 @@ test('locking: a password locks the note, the file holds no plaintext, wrong pas
   await page.fill('#lockScreenPassword', lockPassword);
   await page.keyboard.press('Enter');
   await waitForDom(() => document.getElementById('lockScreen').classList.contains('hidden'));
+  const flushReplies = await app.evaluate(async ({ BrowserWindow, ipcMain }) => {
+    const w = BrowserWindow.getAllWindows()[0];
+    let replies = 0;
+    const count = () => { replies++; };
+    ipcMain.on('app:flush-done', count);
+    w.emit('hide');
+    w.emit('hide');
+    await new Promise((r) => setTimeout(r, 1500));
+    ipcMain.removeListener('app:flush-done', count);
+    return replies;
+  });
+  assert.equal(flushReplies, 1, 'two hides at once flush the editor once, so one reply cannot end the wait for another flush');
   await clickTool('#lockBtn');
   await page.waitForSelector('#lockMenu:not(.hidden)');
   await page.click('#lockMenu [data-action="remove"]');
