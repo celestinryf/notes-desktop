@@ -1698,6 +1698,7 @@ test('share a PDF note: Markdown items convert the PDF, and items that would exp
 });
 
 test('locking: a password locks the note, the file holds no plaintext, wrong password is refused, hiding the app relocks', { timeout: 60000 }, async () => {
+  const lockPassword = crypto.randomUUID();
   await clickRow("Gamma (copy)");
   await waitForDom(() => document.getElementById('titleInput').value === 'Gamma (copy)');
   await useSourceMode(true);
@@ -1706,11 +1707,11 @@ test('locking: a password locks the note, the file holds no plaintext, wrong pas
   const id = findNote('Gamma (copy)').id;
   await page.keyboard.press('ControlOrMeta+l');
   await page.waitForSelector('#lockDialog[open]');
-  await page.fill('#lockPassword', 'pw-one');
-  await page.fill('#lockPassword2', 'pw-two');
+  await page.fill('#lockPassword', lockPassword);
+  await page.fill('#lockPassword2', `${lockPassword}-mismatch`);
   await page.click('#lockSubmitBtn');
   await waitForDom(() => /differ/.test(document.getElementById('lockError').textContent));
-  await page.fill('#lockPassword2', 'pw-one');
+  await page.fill('#lockPassword2', lockPassword);
   await page.click('#lockSubmitBtn');
   await waitFor('locked on disk', () => { const n = findNote('Gamma (copy)'); return n.lock && n.lock.ct && n.body === ''; });
   assert.ok(!savedText().includes('flamingo'), 'no plaintext in notes.json, its journal, or any file in the notes folder');
@@ -1738,7 +1739,7 @@ test('locking: a password locks the note, the file holds no plaintext, wrong pas
   await page.fill('#lockScreenPassword', 'nope');
   await page.click('#lockScreenBtn');
   await waitForDom(() => /Wrong password/.test(document.getElementById('lockScreenError').textContent));
-  await page.fill('#lockScreenPassword', 'pw-one');
+  await page.fill('#lockScreenPassword', lockPassword);
   await page.keyboard.press('Enter');
   await waitForDom(() => document.getElementById('lockScreen').classList.contains('hidden'));
   assert.equal(await page.inputValue('#bodyInput'), 'the launch code is 9999-pelican');
@@ -1748,14 +1749,14 @@ test('locking: a password locks the note, the file holds no plaintext, wrong pas
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].showInactive());
   await page.waitForSelector('#lockScreen:not(.hidden)', { timeout: 8000 });
   assert.equal(await page.inputValue('#bodyInput'), '', 'plaintext cleared from the editor');
-  await page.fill('#lockScreenPassword', 'pw-one');
+  await page.fill('#lockScreenPassword', lockPassword);
   await page.keyboard.press('Enter');
   await waitForDom(() => document.getElementById('lockScreen').classList.contains('hidden'));
   await clickTool('#lockBtn');
   await page.waitForSelector('#lockMenu:not(.hidden)');
   await page.click('#lockMenu [data-action="remove"]');
   await page.waitForSelector('#lockDialog[open]');
-  await page.fill('#lockPassword', 'pw-one');
+  await page.fill('#lockPassword', lockPassword);
   await page.click('#lockSubmitBtn');
   await waitFor('lock removed', () => { const n = findNote('Gamma (copy)'); return !n.lock && n.body === 'the launch code is 9999-pelican'; });
   await waitForDom(() => document.querySelector('#lockBtn .lbl').textContent === 'Lock');
