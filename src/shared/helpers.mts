@@ -281,7 +281,7 @@ function isBindableKey(key: string) {
   return SINGLE_KEY_RE.test(key) || FKEY_RE.test(key) || NUMPAD_RE.test(key) || NAMED_KEYS.has(key.toLowerCase());
 }
 
-const MAC_MODIFIER_NAMES: Record<string, string> = { commandorcontrol: 'Cmd', cmdorctrl: 'Cmd', command: 'Cmd', cmd: 'Cmd', super: 'Cmd', meta: 'Cmd', control: 'Control', ctrl: 'Control', alt: 'Option', option: 'Option' };
+const MAC_MODIFIER_NAMES = new Map<string, string>([['commandorcontrol', 'Cmd'], ['cmdorctrl', 'Cmd'], ['command', 'Cmd'], ['cmd', 'Cmd'], ['super', 'Cmd'], ['meta', 'Cmd'], ['control', 'Control'], ['ctrl', 'Control'], ['alt', 'Option'], ['option', 'Option']]);
 
 function parseAccelerator(str: string, mac: boolean): { ok: true, value: string } | { ok: false, reason: string } {
   const parts = String(str || '').split('+').map((p) => p.trim()).filter(Boolean);
@@ -302,7 +302,7 @@ function parseAccelerator(str: string, mac: boolean): { ok: true, value: string 
 }
 
 function displayAccelerator(str: string | undefined, mac: boolean) {
-  if (mac) return String(str || '').split('+').map((part) => MAC_MODIFIER_NAMES[part.toLowerCase()] || part).join(' + ');
+  if (mac) return String(str || '').split('+').map((part) => MAC_MODIFIER_NAMES.get(part.toLowerCase()) || part).join(' + ');
   return String(str || '')
     .replace(/CommandOrControl|CmdOrCtrl/gi, 'Ctrl')
     .replace(/Control/gi, 'Ctrl')
