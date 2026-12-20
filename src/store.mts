@@ -332,10 +332,11 @@ function parseLine(line: string): unknown {
 }
 
 function parseJournal(text: string) {
-  const lines = text.split('\n').filter((l) => l.trim());
-  const header = lines.length ? parseLine(lines[0]) : null;
-  const journalId = isRecord(header) && typeof header.journalId === 'string' ? header.journalId : null;
-  return { header: isRecord(header) ? header : null, journalId, records: lines.slice(1).map(parseLine) };
+  const lines = text.split('\n').filter((l) => l.trim()).map(parseLine);
+  const first = lines[0];
+  const header = isRecord(first) && !Object.hasOwn(first, 'change') ? first : null;
+  const journalId = header && typeof header.journalId === 'string' ? header.journalId : null;
+  return { header, journalId, records: header ? lines.slice(1) : lines };
 }
 
 function baseMatches(file: string, header: Record<string, unknown>) {

@@ -704,6 +704,20 @@ test('a record that landed before its append failed and could not be cut off is 
   }
 });
 
+test('a journal that lost its header is set aside unapplied, not overwritten by the next save', () => {
+  const { store, clock } = makeStore();
+  store.create({ title: 'first' });
+  const headless = '{"change":[{"note":{"id":"h","title":"kept","body":"kept"}}]}';
+  fs.writeFileSync(store.journalFile, headless);
+  const s = new Store(store.dir, { now: clock.now }).load();
+  assert.deepEqual(titlesOf(s), ['first'], 'a record without its header is never applied');
+  const kept = filesStarting(store.dir, 'notes.journal.stale-');
+  assert.equal(kept.length, 1);
+  assert.equal(fs.readFileSync(path.join(store.dir, kept[0]), 'utf8'), headless);
+  s.create({ title: 'second' });
+  assert.equal(fs.readFileSync(path.join(store.dir, kept[0]), 'utf8'), headless, 'the next save leaves the copy alone');
+});
+
 test('a damaged copy never overwrites an earlier damaged copy with the same time', () => {
   const dir = tmpDir();
   const at = Date.UTC(2026, 11, 15);
