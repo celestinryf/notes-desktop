@@ -3,3 +3,8 @@ allowBuilds:
   electron-winstaller: false
   esbuild: false
 nodeLinker: hoisted
+overrides:
+  '@electron/rebuild>node-gyp': 13.2.0
+  glob@<14.0.6: 14.0.6
+  semver@>=7.0.0 <7.8.6: 7.8.6
+  tar@<8.0.2: 8.0.2
