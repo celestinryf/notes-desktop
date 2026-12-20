@@ -957,7 +957,7 @@ class Store {
 
   flush() {
     this.syncWithDisk();
-    if (this.journalRecords > 0) this.save();
+    if (this.journalRecords > 0 || this.journalTorn) this.save();
     return this;
   }
 

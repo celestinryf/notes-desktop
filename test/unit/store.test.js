@@ -718,6 +718,27 @@ test('a journal that lost its header is set aside unapplied, not overwritten by 
   assert.equal(fs.readFileSync(path.join(store.dir, kept[0]), 'utf8'), headless, 'the next save leaves the copy alone');
 });
 
+test('a landed record that neither a cut nor a full save could remove makes every later save a full one, and flush folds it away', () => {
+  for (const next of ['save', 'flush']) {
+    const { store } = makeStore();
+    store.create({ title: 'first' });
+    const base = fs.readFileSync(store.file, 'utf8');
+    const faults = journalFaults(store.dir, { append: () => ({ lands: 'whole', code: 'EPERM' }), truncate: true, fullSave: true });
+    try { assert.throws(() => store.create({ title: 'ghost' }), (err) => err.code === 'EPERM'); } finally { faults.restore(); }
+    assert.equal(fs.readFileSync(store.file, 'utf8'), base, 'the full save tried at once failed too');
+    assert.ok(fs.readFileSync(store.journalFile, 'utf8').includes('ghost'), 'nothing could remove the record yet');
+    if (next === 'save') {
+      store.create({ title: 'second' });
+      assert.equal(store.journalRecords, 0, 'never appended after a record that could not be removed');
+      assert.deepEqual(titlesOf(new Store(store.dir).load()), ['second', 'first']);
+    } else {
+      store.flush();
+      assert.ok(!fs.readFileSync(store.journalFile, 'utf8').includes('ghost'), 'the quit-time flush folds it away');
+      assert.deepEqual(titlesOf(new Store(store.dir).load()), ['first']);
+    }
+  }
+});
+
 test('a damaged copy never overwrites an earlier damaged copy with the same time', () => {
   const dir = tmpDir();
   const at = Date.UTC(2026, 11, 15);
