@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { Store, DEFAULT_SETTINGS, sanitizeSettings } = require('../../src/store.mts');
+const { Store, DEFAULT_SETTINGS, sanitizeSettings, readLibrary } = require('../../src/store.mts');
 const { rng } = require('../helpers/rng');
 
 function tmpDir() {
@@ -514,6 +514,157 @@ test('damaged files that decode to the same text but differ in bytes are each ke
   const copies = damagedCopies(dir).map((name) => fs.readFileSync(path.join(dir, name)));
   assert.equal(copies.length, 2);
   assert.ok(copies.some((bytes) => bytes.equals(Buffer.from([0x7b, 0x81]))), 'the new damaged bytes are kept');
+});
+
+const INVALID_UTF8 = [[0xff], [0x80], [0xc3, 0x28], [0xc0, 0xaf], [0xe2, 0x82], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80]];
+const hexOf = (sequence) => sequence.map((b) => b.toString(16).padStart(2, '0')).join(' ');
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
+const isUtf8 = (bytes) => { try { strictUtf8.decode(bytes); return true; } catch (_) { return false; } };
+const holdsReplacement = (store) => store.notes.some((n) => (n.title + n.body).includes('\uFFFD'));
+
+function insertBefore(bytes, marker, inserted) {
+  const at = bytes.indexOf(marker);
+  assert.ok(at >= 0, 'the file holds ' + marker);
+  return Buffer.concat([bytes.subarray(0, at), Buffer.from(inserted), bytes.subarray(at)]);
+}
+
+for (const sequence of INVALID_UTF8) {
+  test('a notes file that is valid JSON but holds invalid UTF-8 (' + hexOf(sequence) + ') in a note body is kept aside byte for byte and recovered from the backup', () => {
+    const { store, kept } = storeWithBackup();
+    const damagedNote = store.create({ title: 'damaged', body: 'text before the damage' });
+    store.save();
+    const damaged = insertBefore(fs.readFileSync(store.file), 'text before the damage', sequence);
+    assert.doesNotThrow(() => JSON.parse(damaged.toString('utf8')), 'still parses when decoded loosely');
+    fs.writeFileSync(store.file, damaged);
+    const recovered = new Store(store.dir).load();
+    assert.match(String(recovered.loadError && recovered.loadError.message), /not valid UTF-8/);
+    assert.equal(recovered.recoveredFromBackup, true);
+    assert.equal(recovered.saveBlocked, false);
+    assert.equal(recovered.damage, null);
+    assert.ok(recovered.get(kept.id), 'note from backup survives');
+    assert.equal(holdsReplacement(recovered), false, 'no note took replacement characters');
+    assert.equal(recovered.get(damagedNote.id), null, 'the damaged note is not loaded from the damaged file');
+    const copies = damagedCopies(store.dir);
+    assert.equal(copies.length, 1);
+    assert.ok(fs.readFileSync(path.join(store.dir, copies[0])).equals(damaged), 'the damaged bytes are kept exactly');
+    assert.ok(isUtf8(fs.readFileSync(store.file)), 'the recovered library written back is valid UTF-8');
+  });
+}
+
+test('a newest backup that holds invalid UTF-8 is skipped for an older good one', () => {
+  const { store, kept, newest } = storeWithBackup();
+  const holdingNewest = fs.readdirSync(store.backupDir).filter((f) => fs.readFileSync(path.join(store.backupDir, f), 'utf8').includes('makes a backup'));
+  assert.equal(holdingNewest.length, 1, 'only the newest backup holds the newest note');
+  const backup = path.join(store.backupDir, holdingNewest[0]);
+  const damagedBackup = insertBefore(fs.readFileSync(backup), 'makes a backup', [0xff]);
+  fs.writeFileSync(backup, damagedBackup);
+  fs.writeFileSync(store.file, '{not json', 'utf8');
+  const recovered = new Store(store.dir).load();
+  assert.equal(recovered.recoveredFromBackup, true);
+  assert.ok(recovered.get(kept.id), 'the older good backup is used');
+  assert.equal(recovered.get(newest.id), null, 'nothing is taken from the damaged backup');
+  assert.equal(holdsReplacement(recovered), false);
+  assert.ok(fs.readFileSync(backup).equals(damagedBackup), 'the damaged backup is left as it was');
+});
+
+test('a notes file that starts with a UTF-8 byte order mark is handled as before: kept aside byte for byte and recovered from the backup', () => {
+  const { store, kept } = storeWithBackup();
+  const withBom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), fs.readFileSync(store.file)]);
+  fs.writeFileSync(store.file, withBom);
+  const recovered = new Store(store.dir).load();
+  assert.ok(recovered.loadError instanceof SyntaxError, 'the byte order mark fails as JSON, not as UTF-8');
+  assert.equal(recovered.recoveredFromBackup, true);
+  assert.ok(recovered.get(kept.id), 'note from backup survives');
+  const copies = damagedCopies(store.dir);
+  assert.equal(copies.length, 1);
+  assert.ok(fs.readFileSync(path.join(store.dir, copies[0])).equals(withBom));
+});
+
+function storeWithJournalLines() {
+  const { store, clock } = makeStore();
+  const base = store.create({ title: 'in notes.json' });
+  clock.tick(1000);
+  const journaled = store.create({ title: 'journaled', body: 'from the journal' });
+  clock.tick(1000);
+  store.update(base.id, { body: 'edited later' });
+  const lines = fs.readFileSync(store.journalFile, 'utf8').split('\n').filter((l) => l.trim());
+  assert.equal(lines.length, 3, 'a header and two records');
+  return { store, clock, base, journaled, lines };
+}
+
+const journalWith = (lines, index, line) => Buffer.concat(lines.map((l, i) => Buffer.concat([i === index ? line : Buffer.from(l, 'utf8'), Buffer.from('\n')])));
+
+for (const [index, name] of [[0, 'header'], [1, 'record']]) {
+  test('a journal ' + name + ' line holding invalid UTF-8 is handled like one that is not JSON', () => {
+    const { store, clock, base, journaled, lines } = storeWithJournalLines();
+    const marker = index === 0 ? 'baseSize' : 'from the journal';
+    const damaged = journalWith(lines, index, insertBefore(Buffer.from(lines[index], 'utf8'), marker, [0xff]));
+    const torn = journalWith(lines, index, Buffer.from('{torn'));
+    fs.writeFileSync(store.journalFile, torn);
+    const fromTorn = new Store(store.dir, { now: clock.now }).load();
+    fs.writeFileSync(store.journalFile, damaged);
+    const fromDamaged = new Store(store.dir, { now: clock.now }).load();
+    assert.equal(fromDamaged.loadError, null);
+    assert.deepEqual(fromDamaged.notes, fromTorn.notes);
+    assert.equal(holdsReplacement(fromDamaged), false);
+    assert.equal(fromDamaged.journalReady, fromTorn.journalReady);
+    assert.equal(fromDamaged.journalRecords, fromTorn.journalRecords);
+    if (index === 1) {
+      assert.equal(fromDamaged.get(journaled.id), null, 'the damaged record is skipped');
+      assert.equal(fromDamaged.get(base.id).body, 'edited later', 'the record after it is still replayed');
+      assert.equal(fromDamaged.journalBytes, damaged.length, 'the journal is measured in its bytes on disk, so the next edit is appended');
+    }
+  });
+}
+
+test('readLibrary gives no library for a notes.json with invalid UTF-8, and skips a journal line with it', () => {
+  const { store, base, journaled, lines } = storeWithJournalLines();
+  fs.writeFileSync(store.journalFile, journalWith(lines, 1, insertBefore(Buffer.from(lines[1], 'utf8'), 'from the journal', [0xff])));
+  const doc = readLibrary(store.dir);
+  assert.ok(doc.notes.some((n) => n.id === base.id && n.body === 'edited later'), 'the good journal line is replayed');
+  assert.equal(doc.notes.some((n) => n.id === journaled.id), false, 'the damaged journal line is skipped');
+  fs.writeFileSync(store.file, insertBefore(fs.readFileSync(store.file), 'in notes.json', [0xff]));
+  assert.equal(readLibrary(store.dir), null);
+});
+
+const SPECIALS = ['\uFEFF', '\uFFFD', '\u2028', '\u2029', '\n', '\r\n', '\t', '"', '\\', '\u0000', '\u007f', '\u0080'];
+
+function randomText(rand) {
+  let text = '';
+  const length = Math.floor(rand() * 24);
+  for (let i = 0; i < length; i++) {
+    const pick = rand();
+    if (pick < 0.15) text += SPECIALS[Math.floor(rand() * SPECIALS.length)];
+    else if (pick < 0.45) text += String.fromCodePoint(0x20 + Math.floor(rand() * 0x5f));
+    else if (pick < 0.75) {
+      const cp = 0x80 + Math.floor(rand() * (0x10000 - 0x80 - 0x800));
+      text += String.fromCodePoint(cp >= 0xd800 ? cp + 0x800 : cp);
+    } else text += String.fromCodePoint(0x10000 + Math.floor(rand() * (0x110000 - 0x10000)));
+  }
+  return text;
+}
+
+test('property: a library of valid UTF-8 text, in notes.json and in the journal, loads exactly as it was written (seeded, 40 libraries)', () => {
+  const rand = rng(1313);
+  for (let round = 0; round < 40; round++) {
+    const { store, clock } = makeStore();
+    const ids = [];
+    for (let i = 0; i < 4; i++) {
+      ids.push(store.create({ title: randomText(rand), body: randomText(rand) }).id);
+      clock.tick(1000);
+    }
+    if (rand() < 0.5) store.save();
+    for (let i = 0; i < 3; i++) {
+      store.update(ids[Math.floor(rand() * ids.length)], { body: randomText(rand) });
+      clock.tick(1000);
+    }
+    assert.ok(isUtf8(fs.readFileSync(store.file)) && isUtf8(fs.readFileSync(store.journalFile)), 'round ' + round + ' wrote valid UTF-8');
+    const reloaded = new Store(store.dir, { now: clock.now }).load();
+    assert.equal(reloaded.loadError, null, 'round ' + round);
+    assert.equal(damagedCopies(store.dir).length, 0, 'round ' + round);
+    assert.deepEqual(reloaded.notes, store.notes, 'round ' + round);
+    assert.equal(reloaded.journalBytes, fs.statSync(store.journalFile).size, 'round ' + round);
+  }
 });
 
 test('edits in the journal survive a recovery that cannot replace the damaged file, and land once it can', () => {
