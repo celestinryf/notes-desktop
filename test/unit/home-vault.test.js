@@ -5,6 +5,8 @@ const fs = require('fs');
 const path = require('path');
 const { Store } = require('../../src/store.mts');
 const { tmpDir } = require('../helpers/tmp');
+const { rng } = require('../helpers/rng');
+const F = require('../../src/files.mts');
 
 const diskFull = () => Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
 
@@ -511,4 +513,80 @@ test('a note file write that fails halfway gets its old bytes back, and a file t
   t.mock.restoreAll();
   assert.equal(fs.readFileSync(locked.filePath, 'utf8'), 'kept text\n', 'a file that could not be read first is not written');
   assert.equal(store.get(locked.id).body, 'kept text\n');
+});
+
+const TITLES = ['Plan', 'Plan', 'Report 2024', 'Report', '', 'Meeting: notes?', 'émoji 🎉', '  spaced  out '];
+const BODIES = ['# Plan\ntext\n', 'Same first line', '', '---\ntags: [a]\n---\nBody #inline\n', 'one\ntwo\n', 'Report'];
+const FOLDER_NAMES = ['Work', 'Ideas', 'Ideas', '.hidden', 'node_modules', 'A: b'];
+const OPS = [
+  [3, 'create'], [1, 'title'], [1, 'body'], [1, 'move'], [1, 'trash'], [1, 'restore'], [1, 'destroy'],
+  [2, 'folder'], [1, 'renameFolder'], [1, 'moveFolder'], [1, 'deleteFolder'], [2, 'failSaves'], [1, 'failFiles'],
+];
+
+function randomOp(next) {
+  const total = OPS.reduce((sum, [weight]) => sum + weight, 0);
+  let roll = next() * total;
+  const [, kind] = OPS.find(([weight]) => (roll -= weight) < 0) || OPS[OPS.length - 1];
+  return { kind, a: Math.floor(next() * 8), b: Math.floor(next() * 8), c: next() < 0.5 ? null : Math.floor(next() * 8), on: next() < 0.5 };
+}
+
+function runOp(store, faults, op) {
+  const pick = (list, i) => (list.length ? list[i % list.length] : undefined);
+  const note = () => pick(store.notes, op.a)?.id;
+  const live = () => pick(store.notes.filter((n) => !n.trashedAt), op.a)?.id;
+  const folder = (i) => (i === null ? null : pick(store.folders, i)?.id ?? null);
+  const run = {
+    create: () => store.create({ title: pick(TITLES, op.a), body: pick(BODIES, op.b), folderId: folder(op.c) }),
+    title: () => store.update(live(), { title: pick(TITLES, op.b) }),
+    body: () => store.update(live(), { body: pick(BODIES, op.b) }),
+    move: () => store.update(live(), { folderId: folder(op.c) }),
+    trash: () => store.trash(live()),
+    restore: () => store.restore(note()),
+    destroy: () => store.destroy(note()),
+    folder: () => store.createFolder({ name: pick(FOLDER_NAMES, op.a), parentId: folder(op.c) }),
+    renameFolder: () => store.renameFolder(folder(op.a), pick(FOLDER_NAMES, op.b)),
+    moveFolder: () => store.moveFolder(folder(op.a), folder(op.c)),
+    deleteFolder: () => store.deleteFolder(folder(op.a)),
+    failSaves: () => { faults.saves = op.on; },
+    failFiles: () => { faults.files = op.on; },
+  };
+  try { run[op.kind](); } catch (_) {  }
+}
+
+function walk(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const p = path.join(dir, e.name);
+    return e.isDirectory() ? [p].concat(walk(p)) : [p];
+  });
+}
+
+test('whatever saves and file writes fail, the files on disk and the saved library still agree (seeded)', async (t) => {
+  const faults = { saves: false, files: false, dir: '' };
+  const refused = () => Object.assign(new Error('EIO: i/o error, write'), { code: 'EIO' });
+  const inHome = (p) => faults.files && typeof p === 'string' && p.startsWith(faults.dir + path.sep);
+  const write = fs.writeFileSync;
+  const open = fs.openSync;
+  t.mock.method(fs, 'writeFileSync', (p, ...rest) => { if (inHome(p)) throw refused(); return write(p, ...rest); });
+  t.mock.method(fs, 'openSync', (p, flags, ...rest) => { if (inHome(p) && String(flags).includes('w')) throw refused(); return open(p, flags, ...rest); });
+  for (let seed = 1; seed <= 300; seed++) {
+    const next = rng(seed);
+    const ops = Array.from({ length: 1 + Math.floor(next() * 24) }, () => randomOp(next));
+    const { store, dir, home } = homeStore();
+    const save = store.save.bind(store);
+    store.save = (change) => { if (faults.saves) throw diskFull(); return save(change); };
+    Object.assign(faults, { saves: false, files: false, dir });
+    for (const op of ops) runOp(store, faults, op);
+    Object.assign(faults, { saves: false, files: false });
+    const at = 'seed ' + seed + ': ' + JSON.stringify(ops);
+    for (const n of store.notes) {
+      assert.ok(n.filePath && fs.statSync(n.filePath).isFile(), at + ': ' + n.id + ' has its file');
+      if (!n.lock) assert.equal(F.readText(n.filePath).body, n.body, at + ': ' + n.filePath + ' holds its text');
+    }
+    const again = new Store(store.dir).load();
+    assert.deepEqual(library(again), library(store), at + ': what was saved is what the store holds');
+    const scan = await again.scanVault(home.id);
+    assert.deepEqual([scan.added, scan.removed, scan.updated], [0, 0, 0], at + ': a rescan finds nothing to change');
+    const stray = walk(dir).filter((p) => p.includes('notes-removed') || p.endsWith('.tmp') || p.endsWith('.partial'));
+    assert.deepEqual(stray, [], at + ': nothing is left behind');
+  }
 });
