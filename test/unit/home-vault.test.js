@@ -435,3 +435,15 @@ test('a new note file never replaces a file that appears after its name was chos
   assert.equal(fs.readFileSync(path.join(dir, 'Report.md'), 'utf8'), 'theirs\n', 'a name that stays taken is never written over');
   assert.equal(store.notes.length, count);
 });
+
+test('an edit whose only effect is a file rename under the naming rules is saved', async () => {
+  const { store, dir, home } = homeStore();
+  fs.writeFileSync(path.join(dir, 'two  spaces.md'), 'spaced\n');
+  await store.scanVault(home.id);
+  const n = store.notes.find((x) => path.basename(x.filePath) === 'two  spaces.md');
+  store.update(n.id, { body: n.body });
+  assert.equal(path.basename(store.get(n.id).filePath), 'two spaces.md');
+  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.md')), ['two spaces.md']);
+  const again = new Store(store.dir).load();
+  assert.equal(again.get(n.id).filePath, path.join(dir, 'two spaces.md'), 'the new path was saved');
+});

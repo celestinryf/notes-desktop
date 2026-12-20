@@ -1540,7 +1540,7 @@ class Store {
           if (fid !== (note.folderId || null)) { note.folderId = fid; changed = true; }
         }
         if (changed && note.lock && isFileNote(note) && isLockPath(note.filePath)) note.fileMtime = files.replaceFile(note.filePath, lockFileText(note.lock, note.tags));
-        if (!changed) return note;
+        if (!changed && note.filePath === before.filePath) return note;
         note.updatedAt = this.now();
         this.save({ notes: [note] });
       } catch (err) {
