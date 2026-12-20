@@ -276,17 +276,25 @@ test('a paragraph marked only by an indented first line starts a new paragraph, 
 
 const manyPages = (count, makeLine) => Array.from({ length: count / 60 }, (_, p) => page(Array.from({ length: 60 }, (_, i) => makeLine(p * 60 + i, 100 + i * 10))));
 
-test('a paragraph running over hundreds of pages converts in linear time: four times the lines take well under sixteen times as long', () => {
+test('a paragraph running over hundreds of pages converts in linear time: one run on sixteen times the lines takes under five times as long as sixteen runs on the small one', () => {
   const paragraph = (count) => manyPages(count, (n, top) => line('word word word word word ' + n + ' wrap', top));
-  const bestOf = (pages) => Math.min(...Array.from({ length: 5 }, () => {
-    const started = process.hrtime.bigint();
-    pdfPagesToMarkdown(pages);
-    return Number(process.hrtime.bigint() - started) / 1e6;
-  }));
-  const small = bestOf(paragraph(12000));
+  const small = paragraph(3000);
   const large = paragraph(48000);
-  const ratio = bestOf(large) / small;
-  assert.ok(ratio < 10, 'four times the lines took ' + ratio.toFixed(1) + ' times as long');
+  const millisecondsOf = (pages, runs) => {
+    const started = process.hrtime.bigint();
+    for (let i = 0; i < runs; i++) pdfPagesToMarkdown(pages);
+    return Number(process.hrtime.bigint() - started) / 1e6;
+  };
+  millisecondsOf(small, 16);
+  millisecondsOf(large, 1);
+  let smallBest = Infinity;
+  let largeBest = Infinity;
+  for (let trial = 0; trial < 4; trial++) {
+    smallBest = Math.min(smallBest, millisecondsOf(small, 16));
+    largeBest = Math.min(largeBest, millisecondsOf(large, 1));
+  }
+  const ratio = largeBest / smallBest;
+  assert.ok(ratio < 5, 'one run on sixteen times the lines took ' + ratio.toFixed(1) + ' times as long as sixteen runs on the small one');
   const out = pdfPagesToMarkdown(large).markdown;
   assert.ok(out.startsWith('word word word word word 0 wrap word') && out.endsWith(' 47999 wrap\n'));
 });
