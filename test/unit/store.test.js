@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { Store, DEFAULT_SETTINGS, sanitizeSettings } = require('../../src/store.mts');
+const { rng } = require('../helpers/rng');
 
 function tmpDir() {
   return require('../helpers/tmp').tmpDir('notes-store-');
@@ -603,6 +604,215 @@ test('set-aside copies with a -n suffix are dated by their stamp, not deleted as
   for (const name of ['notes.journal.stale-' + at, 'notes.journal.stale-' + at + '-1']) fs.writeFileSync(path.join(store.dir, name), 'x');
   store._removeSetAsideCopies(3);
   assert.deepEqual(fs.readdirSync(store.dir).filter((f) => f.includes('.stale-')).sort(), ['notes.journal.stale-' + at, 'notes.journal.stale-' + at + '-1']);
+});
+
+const refusal = (code) => Object.assign(new Error(code + ': refused by the test'), { code });
+const titlesOf = (s) => s.notes.map((n) => n.title);
+const filesStarting = (dir, prefix) => fs.readdirSync(dir).filter((f) => f.startsWith(prefix)).sort();
+const setAsideCopies = (dir) => fs.readdirSync(dir).filter((f) => f.includes('.stale-') || f.includes('.outside-')).sort();
+
+function journalFaults(dir, faults) {
+  const journal = path.join(dir, 'notes.journal');
+  const libraryTemp = path.join(dir, 'notes.json.tmp');
+  const real = { appendFileSync: fs.appendFileSync, truncateSync: fs.truncateSync, writeFileSync: fs.writeFileSync };
+  const isJournal = (target) => {
+    if (typeof target !== 'number') return path.resolve(String(target)) === journal;
+    try { return fs.fstatSync(target).ino === fs.statSync(journal).ino; } catch (_) { return false; }
+  };
+  const seen = { appends: 0 };
+  fs.appendFileSync = (target, data, ...rest) => {
+    if (!isJournal(target)) return real.appendFileSync(target, data, ...rest);
+    seen.appends++;
+    const fault = faults.append ? faults.append(seen.appends) : null;
+    if (!fault) return real.appendFileSync(target, data, ...rest);
+    const text = String(data);
+    const landed = fault.lands === 'whole' ? text : fault.lands === 'half' ? text.slice(0, Math.floor(text.length / 2)) : '';
+    if (landed) real.appendFileSync(target, landed, ...rest);
+    throw refusal(fault.code);
+  };
+  fs.truncateSync = (target, ...rest) => {
+    if (faults.truncate && path.resolve(String(target)) === journal) throw refusal('EPERM');
+    return real.truncateSync(target, ...rest);
+  };
+  fs.writeFileSync = (target, ...rest) => {
+    if (faults.fullSave && typeof target !== 'number' && path.resolve(String(target)) === libraryTemp) throw refusal('ENOSPC');
+    return real.writeFileSync(target, ...rest);
+  };
+  return { seen, restore: () => Object.assign(fs, real) };
+}
+
+function withStaleMovesRefused(run) {
+  const realRename = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (String(to).includes('.stale-')) throw refusal('EPERM');
+    return realRename(from, to);
+  };
+  try { return run(); } finally { fs.renameSync = realRename; }
+}
+
+const foreignJournal = (id) => '{"journalId":"another-library","baseSize":1,"baseMtime":1}\n{"change":[{"note":{"id":"' + id + '","title":"from another library","body":"foreign"}}]}';
+
+test('a journal from another notes.json that cannot be moved aside pauses saving and is kept unapplied', () => {
+  const { store, clock } = makeStore();
+  store.create({ title: 'first' });
+  const foreign = foreignJournal('f');
+  fs.writeFileSync(store.journalFile, foreign);
+  const s = withStaleMovesRefused(() => new Store(store.dir, { now: clock.now }).load());
+  assert.deepEqual(titlesOf(s), ['first'], 'records of another library are never applied');
+  assert.equal(s.saveBlocked, true);
+  assert.match(s.saveBlockedText(), /Saving is paused so nothing is overwritten/, 'the existing paused-save message');
+  assert.throws(() => s.create({ title: 'x' }), (err) => err.code === 'ESAVEBLOCKED');
+  assert.equal(fs.readFileSync(store.journalFile, 'utf8'), foreign, 'the journal is kept as it was');
+  const freed = new Store(store.dir, { now: clock.now }).load();
+  assert.equal(freed.saveBlocked, false, 'once it can be moved aside, saving goes on');
+  assert.equal(fs.readFileSync(path.join(store.dir, filesStarting(store.dir, 'notes.journal.stale-')[0]), 'utf8'), foreign);
+});
+
+test('a busy journal write is not retried, so half a record is never written twice', () => {
+  const { store } = makeStore();
+  store.create({ title: 'first' });
+  const before = fs.readFileSync(store.journalFile, 'utf8');
+  const faults = journalFaults(store.dir, { append: (n) => (n === 1 ? { lands: 'half', code: 'EBUSY' } : null) });
+  try {
+    assert.throws(() => store.create({ title: 'second' }), (err) => err.code === 'EBUSY');
+    assert.equal(faults.seen.appends, 1, 'the write itself is tried once');
+  } finally { faults.restore(); }
+  assert.equal(fs.readFileSync(store.journalFile, 'utf8'), before, 'the half record is cut off');
+  assert.deepEqual(titlesOf(store), ['first']);
+  store.create({ title: 'second' });
+  assert.equal(store.journalRecords, 1, 'the next save appends again');
+  assert.deepEqual(titlesOf(new Store(store.dir).load()), ['second', 'first']);
+});
+
+test('a record that landed before its append failed and could not be cut off is folded away at once, so a restart never brings it back', () => {
+  const ghosts = {
+    create: { change: (s) => s.create({ title: 'ghost' }), mark: 'ghost' },
+    update: { change: (s) => s.update(s.notes[0].id, { body: 'ghost' }), mark: 'ghost' },
+    settings: { change: (s) => s.setSettings({ theme: 'dark' }), mark: '"theme":"dark"' },
+  };
+  const shown = (s) => ({ titles: titlesOf(s), body: s.notes[0].body, theme: s.getSettings().theme });
+  for (const [kind, ghost] of Object.entries(ghosts)) {
+    const { store } = makeStore();
+    store.create({ title: 'first' });
+    const before = shown(store);
+    const faults = journalFaults(store.dir, { append: () => ({ lands: 'whole', code: 'EPERM' }), truncate: true });
+    try { assert.throws(() => ghost.change(store), (err) => err.code === 'EPERM', kind); } finally { faults.restore(); }
+    assert.deepEqual(shown(store), before, kind + ': rolled back in memory');
+    assert.ok(!fs.readFileSync(store.journalFile, 'utf8').includes(ghost.mark), kind + ': the landed record is gone from the journal');
+    assert.deepEqual(filesStarting(store.dir, 'notes.journal.stale-'), [], kind + ': a record Notes wrote itself is not kept as if another instance had grown the journal');
+    assert.deepEqual(shown(new Store(store.dir).load()), before, kind + ': the change the user was told failed never comes back');
+    store.create({ title: 'second' });
+    assert.equal(store.journalRecords, 1, kind + ': appending works again after the full save');
+  }
+});
+
+test('a journal that lost its header is set aside unapplied, not overwritten by the next save', () => {
+  const { store, clock } = makeStore();
+  store.create({ title: 'first' });
+  const headless = '{"change":[{"note":{"id":"h","title":"kept","body":"kept"}}]}';
+  fs.writeFileSync(store.journalFile, headless);
+  const s = new Store(store.dir, { now: clock.now }).load();
+  assert.deepEqual(titlesOf(s), ['first'], 'a record without its header is never applied');
+  const kept = filesStarting(store.dir, 'notes.journal.stale-');
+  assert.equal(kept.length, 1);
+  assert.equal(fs.readFileSync(path.join(store.dir, kept[0]), 'utf8'), headless);
+  s.create({ title: 'second' });
+  assert.equal(fs.readFileSync(path.join(store.dir, kept[0]), 'utf8'), headless, 'the next save leaves the copy alone');
+});
+
+test('a landed record that neither a cut nor a full save could remove makes every later save a full one, and flush folds it away', () => {
+  for (const next of ['save', 'flush']) {
+    const { store } = makeStore();
+    store.create({ title: 'first' });
+    const base = fs.readFileSync(store.file, 'utf8');
+    const faults = journalFaults(store.dir, { append: () => ({ lands: 'whole', code: 'EPERM' }), truncate: true, fullSave: true });
+    try { assert.throws(() => store.create({ title: 'ghost' }), (err) => err.code === 'EPERM'); } finally { faults.restore(); }
+    assert.equal(fs.readFileSync(store.file, 'utf8'), base, 'the full save tried at once failed too');
+    assert.ok(fs.readFileSync(store.journalFile, 'utf8').includes('ghost'), 'nothing could remove the record yet');
+    if (next === 'save') {
+      store.create({ title: 'second' });
+      assert.equal(store.journalRecords, 0, 'never appended after a record that could not be removed');
+      assert.deepEqual(titlesOf(new Store(store.dir).load()), ['second', 'first']);
+    } else {
+      store.flush();
+      assert.ok(!fs.readFileSync(store.journalFile, 'utf8').includes('ghost'), 'the quit-time flush folds it away');
+      assert.deepEqual(titlesOf(new Store(store.dir).load()), ['first']);
+    }
+  }
+});
+
+test('pruning removes only copies named the way Notes names them, so a copy someone renamed to keep stays', () => {
+  const at = Date.UTC(2026, 11, 15);
+  const store = new Store(tmpDir(), { now: () => at }).load();
+  const theirs = ['notes.journal.stale-before-merge', 'notes.json.outside-mine', 'notes.journal.stale-' + at + '-copy', 'notes.json.outside-'];
+  for (const name of theirs.concat(['notes.journal.stale-1', 'notes.json.outside-2-1'])) fs.writeFileSync(path.join(store.dir, name), 'x');
+  store.create({ title: 'a full save prunes' });
+  assert.deepEqual(setAsideCopies(store.dir), theirs.slice().sort(), 'old copies Notes named go, renamed ones stay');
+  store._removeSetAsideCopies(0);
+  assert.deepEqual(setAsideCopies(store.dir), theirs.slice().sort(), 'the purge that locking a note runs leaves them too');
+});
+
+function journalScenario(seed) {
+  const random = rng(seed);
+  const chance = (p) => random() < p;
+  const pick = (list) => list[Math.floor(random() * list.length)];
+  const dir = tmpDir();
+  const journal = path.join(dir, 'notes.journal');
+  let t = 1_000_000;
+  const open = () => new Store(dir, { now: () => t }).load();
+  let store = open();
+  const saved = new Map();
+  const refused = new Set();
+  let ghostMayRemain = false;
+  let made = 0;
+  const check = (s, when) => {
+    for (const [id, body] of saved) assert.equal(s.get(id)?.body, body, 'seed ' + seed + ', ' + when + ': a change reported saved is there');
+    for (const n of s.notes) assert.ok(!refused.has(n.body), 'seed ' + seed + ', ' + when + ': a change reported failed came back');
+  };
+  for (let step = 0; step < 40; step++) {
+    const roll = random();
+    if (roll < 0.45) {
+      const body = 'body ' + seed + '-' + ++made;
+      const target = saved.size && chance(0.5) ? pick(Array.from(saved.keys())) : null;
+      const fault = chance(0.5) ? { append: chance(0.75) ? { lands: pick(['nothing', 'half', 'whole']), code: pick(['EBUSY', 'EPERM']) } : null, truncate: chance(0.5), fullSave: chance(0.4) } : null;
+      const faults = fault ? journalFaults(dir, { append: () => fault.append, truncate: fault.truncate, fullSave: fault.fullSave }) : null;
+      let id = null;
+      try {
+        if (target) { store.update(target, { body }); id = target; } else id = store.create({ title: 'n', body }).id;
+      } catch (_) {  } finally { if (faults) faults.restore(); }
+      if (id) {
+        saved.set(id, body);
+        ghostMayRemain = false;
+      } else {
+        refused.add(body);
+        if (fault && fault.append && fault.append.lands !== 'nothing' && fault.truncate && fault.fullSave) ghostMayRemain = true;
+      }
+    } else if (roll < 0.6) {
+      t += chance(0.5) ? 11 * 60 * 1000 : 1000;
+    } else if (roll < 0.7) {
+      if (store.saveBlocked) continue;
+      fs.writeFileSync(path.join(dir, 'notes.json'), JSON.stringify({ notes: [{ id: 'outside-' + step, title: 'from another program', body: 'outside' }] }));
+      store.syncWithDisk();
+      ghostMayRemain = false;
+    } else if (roll < 0.8) {
+      if (store.saveBlocked) continue;
+      fs.appendFileSync(journal, '\n{"change":[{"note":{"id":"other-' + step + '","title":"from another instance","body":"other"}}]}');
+    } else {
+      const crash = !ghostMayRemain && chance(0.5);
+      if (!crash && !store.saveBlocked) store.flush();
+      ghostMayRemain = false;
+      const foreign = !crash && !store.saveBlocked && chance(0.4);
+      if (foreign) fs.writeFileSync(journal, foreignJournal('foreign-' + step));
+      store = foreign && chance(0.5) ? withStaleMovesRefused(open) : open();
+      check(store, (crash ? 'crash' : 'restart') + ' at step ' + step);
+    }
+  }
+  if (!store.saveBlocked) store.flush();
+  check(open(), 'the last restart');
+}
+
+test('property: through failed appends, cuts and full saves, foreign journals and outside edits, every restart keeps each change reported saved and none reported failed (seeded, 60 runs)', () => {
+  for (let seed = 1; seed <= 60; seed++) journalScenario(seed);
 });
 
 test('a damaged copy never overwrites an earlier damaged copy with the same time', () => {

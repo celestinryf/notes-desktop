@@ -31,6 +31,7 @@ const readDoc = (store) => JSON.parse(fs.readFileSync(store.file, 'utf8'));
 const rowOf = (doc, id) => doc.notes.find((n) => n.id === id);
 const reload = (store) => new Store(store.dir).load();
 const keptAside = (store) => fs.readdirSync(store.dir).filter((f) => f.startsWith('notes.json.outside-'));
+const staleJournals = (store) => fs.readdirSync(store.dir).filter((f) => f.startsWith('notes.journal.stale-'));
 
 function writeDoc(store, doc) {
   const tmp = store.file + '.writing';
@@ -154,6 +155,49 @@ test('a full save that finds an unmerged outside edit keeps a copy of it instead
   assert.deepEqual(heard.edits, [], 'not announced from inside the save');
   assert.equal(store.syncWithDisk(), null, 'the save wrote over it, so there is nothing left to merge');
   assert.deepEqual(heard.edits, [{ kind: 'set-aside', file: path.join(store.dir, kept[0]) }], 'announced at the next sync');
+});
+
+test('a notes.json changed outside is kept aside before a full save writes over it, and a copy that fails fails the save', () => {
+  const { store, a } = twoNotes();
+  const outside = JSON.stringify({ notes: [{ id: 'o', title: 'written outside' }] });
+  fs.writeFileSync(store.file, outside);
+  const c = store.create({ title: 'C' });
+  assert.equal(store.journalRecords, 1);
+  assert.equal(fs.readFileSync(store.file, 'utf8'), outside, 'an append leaves notes.json alone');
+  const realCopy = fs.copyFileSync;
+  fs.copyFileSync = (from, to, mode) => {
+    if (String(to).includes('.outside-')) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    return realCopy(from, to, mode);
+  };
+  try { assert.throws(() => store.save(), (err) => err.code === 'EPERM'); } finally { fs.copyFileSync = realCopy; }
+  assert.equal(fs.readFileSync(store.file, 'utf8'), outside, 'not written over without a copy');
+  assert.deepEqual(keptAside(store), []);
+  store.save();
+  const kept = keptAside(store);
+  assert.equal(kept.length, 1);
+  assert.equal(fs.readFileSync(path.join(store.dir, kept[0]), 'utf8'), outside);
+  const again = reload(store);
+  assert.ok(again.get(a.id));
+  assert.ok(again.get(c.id));
+});
+
+test('records another instance appended to the journal are kept aside before a full save replaces it, and a copy that fails fails the save', () => {
+  const { store, a } = twoNotes();
+  store.update(a.id, { body: 'journaled' });
+  fs.appendFileSync(store.journalFile, '\n{"change":[{"note":{"id":"o","title":"from another instance"}}]}');
+  const grown = fs.readFileSync(store.journalFile, 'utf8');
+  const realCopy = fs.copyFileSync;
+  fs.copyFileSync = (from, to, mode) => {
+    if (String(to).includes('.stale-')) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    return realCopy(from, to, mode);
+  };
+  try { assert.throws(() => store.save(), (err) => err.code === 'EPERM'); } finally { fs.copyFileSync = realCopy; }
+  assert.equal(fs.readFileSync(store.journalFile, 'utf8'), grown, 'not replaced without a copy');
+  store.save();
+  const kept = staleJournals(store);
+  assert.equal(kept.length, 1);
+  assert.equal(fs.readFileSync(path.join(store.dir, kept[0]), 'utf8'), grown);
+  assert.equal(reload(store).get(a.id).body, 'journaled');
 });
 
 test('when the write after a merge fails, nothing is announced, nothing is merged or copied again, retries wait a moment, and the news comes once the write works', () => {

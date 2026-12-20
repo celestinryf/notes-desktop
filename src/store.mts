@@ -247,6 +247,11 @@ function retryWhileBusy<T>(fn: () => T): T {
   }
 }
 
+function appendOnce(file: string, text: string) {
+  const fd = retryWhileBusy(() => fs.openSync(file, 'a'));
+  try { fs.appendFileSync(fd, text, 'utf8'); } finally { fs.closeSync(fd); }
+}
+
 function replaceFile(tmp: string, target: string) {
   try { retryWhileBusy(() => fs.renameSync(tmp, target)); } catch (err) {
     if (!BUSY_CODES.includes(err.code)) throw err;
@@ -282,11 +287,11 @@ function removeIfPresent(file: string) {
 
 function setAsideTime(suffix: string) {
   const m = /^(\d+)(?:-\d+)?$/.exec(suffix);
-  return m ? Number(m[1]) : 0;
+  return m ? Number(m[1]) : null;
 }
 
 function moveAside(from: string, to: string) {
-  try { fs.renameSync(from, to); return true; } catch (_) { return false; }
+  try { retryWhileBusy(() => fs.renameSync(from, to)); return true; } catch (_) { return false; }
 }
 
 function copyToNewFile(from: string, target: string) {
@@ -327,10 +332,11 @@ function parseLine(line: string): unknown {
 }
 
 function parseJournal(text: string) {
-  const lines = text.split('\n').filter((l) => l.trim());
-  const header = lines.length ? parseLine(lines[0]) : null;
-  const journalId = isRecord(header) && typeof header.journalId === 'string' ? header.journalId : null;
-  return { header: isRecord(header) ? header : null, journalId, records: lines.slice(1).map(parseLine) };
+  const lines = text.split('\n').filter((l) => l.trim()).map(parseLine);
+  const first = lines[0];
+  const header = isRecord(first) && !Object.hasOwn(first, 'change') ? first : null;
+  const journalId = header && typeof header.journalId === 'string' ? header.journalId : null;
+  return { header, journalId, records: header ? lines.slice(1) : lines };
 }
 
 function baseMatches(file: string, header: Record<string, unknown>) {
@@ -696,6 +702,7 @@ class Store {
   journalKeptAs: string | null;
   journalId: string | null;
   journalReady: boolean;
+  journalTorn: boolean;
   journalBytes: number;
   journalRecords: number;
   baseBytes: number;
@@ -732,6 +739,7 @@ class Store {
     this.onIndexChange = null;
     this.journalId = null;
     this.journalReady = false;
+    this.journalTorn = false;
     this.journalBytes = 0;
     this.journalRecords = 0;
     this.baseBytes = 0;
@@ -755,6 +763,7 @@ class Store {
     this.loadError = null;
     this.journalId = null;
     this.journalReady = false;
+    this.journalTorn = false;
     this.journalBytes = 0;
     this.journalRecords = 0;
     this.baseBytes = 0;
@@ -883,7 +892,7 @@ class Store {
     if (!journal.header || !journal.journalId || !isRecord(raw) || raw.journalId !== journal.journalId) {
       if (!journal.records.length) return raw;
       if (this.recoveredFromBackup) this.staleJournal = true;
-      else moveAside(this.journalFile, this.journalFile + STALE_JOURNAL_INFIX + this.now());
+      else if (!moveAside(this.journalFile, this.journalFile + STALE_JOURNAL_INFIX + this.now())) this.saveBlocked = true;
       if (!this.recoveredFromBackup || !isRecord(raw) || !journal.header || !isFiniteNumber(journal.header.baseMtime) || !isFiniteNumber(raw.savedAt) || journal.header.baseMtime <= raw.savedAt) return raw;
       this.journalRecords = journal.records.length;
       return replayJournal(raw, journal.records, true, this.touched);
@@ -948,7 +957,7 @@ class Store {
 
   flush() {
     this.syncWithDisk();
-    if (this.journalRecords > 0) this.save();
+    if (this.journalRecords > 0 || this.journalTorn) this.save();
     return this;
   }
 
@@ -1083,21 +1092,26 @@ class Store {
   }
 
   _setAside() {
-    let at = this.now();
-    while (fs.existsSync(this._setAsidePath(at))) at++;
-    const target = this._setAsidePath(at);
-    fs.copyFileSync(this.file, target);
-    return target;
+    return this._keepAside(this.file, OUTSIDE_COPY_INFIX);
   }
 
-  _setAsidePath(at: number) {
-    return path.join(this.dir, path.basename(this.file) + OUTSIDE_COPY_INFIX + at);
+  _keepAside(file: string, infix: string) {
+    let at = this.now();
+    while (fs.existsSync(file + infix + at)) at++;
+    const target = file + infix + at;
+    fs.copyFileSync(file, target);
+    return target;
   }
 
   _keepOutsideEdit() {
     const stamp = stampOf(this.file);
     if (!stamp || sameStamp(stamp, this.base.stamp) || (this.taken && sameStamp(stamp, this.taken.stamp))) return;
     this.unannounced.push({ kind: 'set-aside', file: this._setAside() });
+  }
+
+  _keepGrownJournal() {
+    const stamp = stampOf(this.journalFile);
+    if (this.journalId !== null && stamp && stamp.size > 0 && stamp.size !== this.journalBytes) this._keepAside(this.journalFile, STALE_JOURNAL_INFIX);
   }
 
   _journalIntact() {
@@ -1118,6 +1132,7 @@ class Store {
 
   _compact() {
     fs.mkdirSync(this.dir, { recursive: true });
+    this._keepGrownJournal();
     const journalId = crypto.randomUUID();
     const text = JSON.stringify(this.serialize(journalId), null, 2);
     writeFileAtomic(this.file, text);
@@ -1131,6 +1146,7 @@ class Store {
     this.lastCompactedAt = this.now();
     this._maybeBackup();
     this.journalRecords = 0;
+    this.journalTorn = false;
     this.journalReady = stamp !== null && this._startJournal(journalId, stamp);
     this._removeSetAsideCopies(SET_ASIDE_KEPT);
   }
@@ -1147,7 +1163,10 @@ class Store {
     try { names = fs.readdirSync(this.dir); } catch (_) { return; }
     const now = this.now();
     for (const prefix of [path.basename(this.journalFile) + STALE_JOURNAL_INFIX, path.basename(this.file) + OUTSIDE_COPY_INFIX]) {
-      const copies = names.filter((f) => f.startsWith(prefix) && path.join(this.dir, f) !== this.journalKeptAs).map((name) => ({ name, at: setAsideTime(name.slice(prefix.length)) })).sort((a, b) => b.at - a.at);
+      const copies = names.filter((f) => f.startsWith(prefix) && path.join(this.dir, f) !== this.journalKeptAs).flatMap((name) => {
+        const at = setAsideTime(name.slice(prefix.length));
+        return at === null ? [] : [{ name, at }];
+      }).sort((a, b) => b.at - a.at);
       copies.forEach((c, i) => {
         if (i < keep && now - c.at <= SET_ASIDE_MAX_AGE_MS) return;
         try { fs.unlinkSync(path.join(this.dir, c.name)); } catch (_) {  }
@@ -1157,12 +1176,21 @@ class Store {
 
   _append(records: string, bytes: number) {
     const before = this.journalBytes;
-    try { retryWhileBusy(() => fs.appendFileSync(this.journalFile, records, 'utf8')); } catch (err) {
-      try { fs.truncateSync(this.journalFile, before); } catch (_) { this.journalReady = false; }
+    try { appendOnce(this.journalFile, records); } catch (err) {
+      try { fs.truncateSync(this.journalFile, before); } catch (_) {
+        this.journalReady = false;
+        this.journalTorn = true;
+        this.journalBytes = stampOf(this.journalFile)?.size ?? before;
+      }
       throw err;
     }
     this.journalBytes = before + bytes;
     this.journalRecords++;
+  }
+
+  _foldTornRecord() {
+    if (!this.journalTorn) return;
+    try { this.save(); } catch (_) {  }
   }
 
   _records(change: Change, budget: number): { text: string; bytes: number } | null {
@@ -1423,6 +1451,7 @@ class Store {
         if (fileMoved) Object.assign(keep, { filePath: note.filePath, title: note.title, folderId: note.folderId, vaultId: note.vaultId, fileKind: note.fileKind, fileMtime: note.fileMtime, body: note.body, tags: note.tags, lock: note.lock });
         Object.assign(note, before, keep);
         if (plainBefore !== undefined && !fileWritten) this.plain.set(id, plainBefore);
+        this._foldTornRecord();
         throw err;
       }
       this._contentChanged();
@@ -1902,6 +1931,7 @@ class Store {
       if (folders) { this.folders = folders.map(([f]) => f); for (const [f, copy] of folders) restoreFields(f, copy); }
       if (vaults) { this.vaults = vaults.map(([v]) => v); for (const [v, copy] of vaults) restoreFields(v, copy); }
       if (settings) this.settings = settings;
+      this._foldTornRecord();
       throw err;
     }
     if (!change || touchesContent(change)) this._contentChanged();
@@ -2850,7 +2880,7 @@ class Store {
   setSettings(patch?: SettingsPatch) {
     const previous = this.settings;
     this.settings = sanitizeSettings(Object.assign({}, this.settings, patch || {}));
-    try { this.save({ settings: true }); } catch (err) { this.settings = previous; throw err; }
+    try { this.save({ settings: true }); } catch (err) { this.settings = previous; this._foldTornRecord(); throw err; }
     return this.getSettings();
   }
 
