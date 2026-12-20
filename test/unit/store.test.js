@@ -605,6 +605,37 @@ test('set-aside copies with a -n suffix are dated by their stamp, not deleted as
   assert.deepEqual(fs.readdirSync(store.dir).filter((f) => f.includes('.stale-')).sort(), ['notes.journal.stale-' + at, 'notes.journal.stale-' + at + '-1']);
 });
 
+const refusal = (code) => Object.assign(new Error(code + ': refused by the test'), { code });
+const titlesOf = (s) => s.notes.map((n) => n.title);
+const filesStarting = (dir, prefix) => fs.readdirSync(dir).filter((f) => f.startsWith(prefix)).sort();
+
+function withStaleMovesRefused(run) {
+  const realRename = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (String(to).includes('.stale-')) throw refusal('EPERM');
+    return realRename(from, to);
+  };
+  try { return run(); } finally { fs.renameSync = realRename; }
+}
+
+const foreignJournal = (id) => '{"journalId":"another-library","baseSize":1,"baseMtime":1}\n{"change":[{"note":{"id":"' + id + '","title":"from another library","body":"foreign"}}]}';
+
+test('a journal from another notes.json that cannot be moved aside pauses saving and is kept unapplied', () => {
+  const { store, clock } = makeStore();
+  store.create({ title: 'first' });
+  const foreign = foreignJournal('f');
+  fs.writeFileSync(store.journalFile, foreign);
+  const s = withStaleMovesRefused(() => new Store(store.dir, { now: clock.now }).load());
+  assert.deepEqual(titlesOf(s), ['first'], 'records of another library are never applied');
+  assert.equal(s.saveBlocked, true);
+  assert.match(s.saveBlockedText(), /Saving is paused so nothing is overwritten/, 'the existing paused-save message');
+  assert.throws(() => s.create({ title: 'x' }), (err) => err.code === 'ESAVEBLOCKED');
+  assert.equal(fs.readFileSync(store.journalFile, 'utf8'), foreign, 'the journal is kept as it was');
+  const freed = new Store(store.dir, { now: clock.now }).load();
+  assert.equal(freed.saveBlocked, false, 'once it can be moved aside, saving goes on');
+  assert.equal(fs.readFileSync(path.join(store.dir, filesStarting(store.dir, 'notes.journal.stale-')[0]), 'utf8'), foreign);
+});
+
 test('a damaged copy never overwrites an earlier damaged copy with the same time', () => {
   const dir = tmpDir();
   const at = Date.UTC(2026, 11, 15);

@@ -286,7 +286,7 @@ function setAsideTime(suffix: string) {
 }
 
 function moveAside(from: string, to: string) {
-  try { fs.renameSync(from, to); return true; } catch (_) { return false; }
+  try { retryWhileBusy(() => fs.renameSync(from, to)); return true; } catch (_) { return false; }
 }
 
 function copyToNewFile(from: string, target: string) {
@@ -883,7 +883,7 @@ class Store {
     if (!journal.header || !journal.journalId || !isRecord(raw) || raw.journalId !== journal.journalId) {
       if (!journal.records.length) return raw;
       if (this.recoveredFromBackup) this.staleJournal = true;
-      else moveAside(this.journalFile, this.journalFile + STALE_JOURNAL_INFIX + this.now());
+      else if (!moveAside(this.journalFile, this.journalFile + STALE_JOURNAL_INFIX + this.now())) this.saveBlocked = true;
       if (!this.recoveredFromBackup || !isRecord(raw) || !journal.header || !isFiniteNumber(journal.header.baseMtime) || !isFiniteNumber(raw.savedAt) || journal.header.baseMtime <= raw.savedAt) return raw;
       this.journalRecords = journal.records.length;
       return replayJournal(raw, journal.records, true, this.touched);
