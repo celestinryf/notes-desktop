@@ -609,6 +609,36 @@ const refusal = (code) => Object.assign(new Error(code + ': refused by the test'
 const titlesOf = (s) => s.notes.map((n) => n.title);
 const filesStarting = (dir, prefix) => fs.readdirSync(dir).filter((f) => f.startsWith(prefix)).sort();
 
+function journalFaults(dir, faults) {
+  const journal = path.join(dir, 'notes.journal');
+  const libraryTemp = path.join(dir, 'notes.json.tmp');
+  const real = { appendFileSync: fs.appendFileSync, truncateSync: fs.truncateSync, writeFileSync: fs.writeFileSync };
+  const isJournal = (target) => {
+    if (typeof target !== 'number') return path.resolve(String(target)) === journal;
+    try { return fs.fstatSync(target).ino === fs.statSync(journal).ino; } catch (_) { return false; }
+  };
+  const seen = { appends: 0 };
+  fs.appendFileSync = (target, data, ...rest) => {
+    if (!isJournal(target)) return real.appendFileSync(target, data, ...rest);
+    seen.appends++;
+    const fault = faults.append ? faults.append(seen.appends) : null;
+    if (!fault) return real.appendFileSync(target, data, ...rest);
+    const text = String(data);
+    const landed = fault.lands === 'whole' ? text : fault.lands === 'half' ? text.slice(0, Math.floor(text.length / 2)) : '';
+    if (landed) real.appendFileSync(target, landed, ...rest);
+    throw refusal(fault.code);
+  };
+  fs.truncateSync = (target, ...rest) => {
+    if (faults.truncate && path.resolve(String(target)) === journal) throw refusal('EPERM');
+    return real.truncateSync(target, ...rest);
+  };
+  fs.writeFileSync = (target, ...rest) => {
+    if (faults.fullSave && typeof target !== 'number' && path.resolve(String(target)) === libraryTemp) throw refusal('ENOSPC');
+    return real.writeFileSync(target, ...rest);
+  };
+  return { seen, restore: () => Object.assign(fs, real) };
+}
+
 function withStaleMovesRefused(run) {
   const realRename = fs.renameSync;
   fs.renameSync = (from, to) => {
@@ -634,6 +664,22 @@ test('a journal from another notes.json that cannot be moved aside pauses saving
   const freed = new Store(store.dir, { now: clock.now }).load();
   assert.equal(freed.saveBlocked, false, 'once it can be moved aside, saving goes on');
   assert.equal(fs.readFileSync(path.join(store.dir, filesStarting(store.dir, 'notes.journal.stale-')[0]), 'utf8'), foreign);
+});
+
+test('a busy journal write is not retried, so half a record is never written twice', () => {
+  const { store } = makeStore();
+  store.create({ title: 'first' });
+  const before = fs.readFileSync(store.journalFile, 'utf8');
+  const faults = journalFaults(store.dir, { append: (n) => (n === 1 ? { lands: 'half', code: 'EBUSY' } : null) });
+  try {
+    assert.throws(() => store.create({ title: 'second' }), (err) => err.code === 'EBUSY');
+    assert.equal(faults.seen.appends, 1, 'the write itself is tried once');
+  } finally { faults.restore(); }
+  assert.equal(fs.readFileSync(store.journalFile, 'utf8'), before, 'the half record is cut off');
+  assert.deepEqual(titlesOf(store), ['first']);
+  store.create({ title: 'second' });
+  assert.equal(store.journalRecords, 1, 'the next save appends again');
+  assert.deepEqual(titlesOf(new Store(store.dir).load()), ['second', 'first']);
 });
 
 test('a damaged copy never overwrites an earlier damaged copy with the same time', () => {

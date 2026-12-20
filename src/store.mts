@@ -247,6 +247,11 @@ function retryWhileBusy<T>(fn: () => T): T {
   }
 }
 
+function appendOnce(file: string, text: string) {
+  const fd = retryWhileBusy(() => fs.openSync(file, 'a'));
+  try { fs.appendFileSync(fd, text, 'utf8'); } finally { fs.closeSync(fd); }
+}
+
 function replaceFile(tmp: string, target: string) {
   try { retryWhileBusy(() => fs.renameSync(tmp, target)); } catch (err) {
     if (!BUSY_CODES.includes(err.code)) throw err;
@@ -1157,7 +1162,7 @@ class Store {
 
   _append(records: string, bytes: number) {
     const before = this.journalBytes;
-    try { retryWhileBusy(() => fs.appendFileSync(this.journalFile, records, 'utf8')); } catch (err) {
+    try { appendOnce(this.journalFile, records); } catch (err) {
       try { fs.truncateSync(this.journalFile, before); } catch (_) { this.journalReady = false; }
       throw err;
     }
