@@ -17,7 +17,7 @@ export default defineConfig(
     },
   },
   {
-    files: ['src/renderer/**', 'src/editor/**', 'src/docx-view/**', 'src/pdf-view/**', 'src/code/**', 'src/preload.js', 'test/*.js', 'test/helpers/native-keys.js', 'scripts/*shots.js'],
+    files: ['src/renderer/**', 'src/editor/**', 'src/docx-view/**', 'src/pdf-view/**', 'src/code/**', 'src/preload.js', 'test/*.js', 'test/helpers/native-keys.js', 'test/helpers/toast.js', 'scripts/*shots.js'],
     languageOptions: { globals: globals.browser },
   },
   {

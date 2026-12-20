@@ -2620,10 +2620,12 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     if (!state.current || state.current.trashedAt) return;
     const id = state.currentId;
     if (!id) return;
-    const before = state.current;
-    const title = H.deriveTitle(before);
+    const opened = state.current;
     await flushSave();
     if (documentDirty() && !window.confirm('Your changes to this document could not be saved. Move it to the trash anyway and lose them?')) return;
+    if (state.inflight.has(id)) await state.inflight.get(id);
+    const before = (await api.notes.get(id)) || opened;
+    const title = H.deriveTitle(before);
     const after = await api.notes.trash(id);
     clearEditor();
     await refresh();
