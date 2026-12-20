@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { launchNotes, focusMainWindow, ensureNote, waitUntil } = require('./helpers/native-keys');
+const { waitForToast } = require('./helpers/toast');
 
 const MAC = process.platform === 'darwin';
 const SHOTS = process.env.DICTATION_SHOTS || '';
@@ -25,7 +26,6 @@ test('Dictate in the More menu starts the dictation built into macOS', { skip: !
   screenshot('dictate-before.png');
   await ctx.page.click('#dictateBtn');
   await waitUntil('macOS dictation started', async () => dictationRunning(), 10000);
-  await ctx.page.waitForSelector('#toast:not(.hidden)');
-  assert.match(await ctx.page.textContent('#toast'), /^Mac dictation: speak once the microphone shows/);
+  await waitForToast(ctx.page, /^Mac dictation: speak once the microphone shows/);
   screenshot('dictate-after.png');
 });

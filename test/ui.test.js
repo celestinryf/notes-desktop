@@ -10,6 +10,7 @@ const ROOT = path.resolve(__dirname, '..');
 const ELECTRON_PATH = require('electron');
 const { tmpDir } = require('./helpers/tmp');
 const { quitApp } = require('./helpers/quit-app');
+const { waitForToast } = require('./helpers/toast');
 const { makePdf, GUIDE, GUIDE_MD } = require('./helpers/pdf-fixture');
 const { readLibrary } = require('../src/store.mts');
 const { deriveTitle } = require('../src/shared/helpers.mts');
@@ -534,8 +535,7 @@ test('tables and images render; Markdown the rendered view would alter opens as 
   await clickRow("Lossy");
   await waitForDom(() => document.getElementById('titleInput').value === 'Lossy');
   await waitForDom(() => !document.getElementById('bodyInput').classList.contains('hidden'));
-  await page.waitForSelector('#toast:not(.hidden)', { timeout: 8000 });
-  assert.match(await page.textContent('#toast'), /Opened as Markdown source/);
+  await waitForToast(page, /Opened as Markdown source/, 8000);
   await sleep(800);
   assert.equal(findNote('Lossy').body, lossy, 'viewing did not rewrite the note');
   assert.equal(readNotes().settings.editorMode, 'rendered', 'the global preference is untouched');

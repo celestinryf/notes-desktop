@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { launchNotes, waitUntil } = require('./helpers/native-keys');
+const { waitForToast } = require('./helpers/toast');
 const { readLibrary } = require('../src/store.mts');
 
 const MAC = process.platform === 'darwin';
@@ -33,8 +34,7 @@ test('a file note trashed on a Mac goes to the macOS Trash, and Notes either bri
   const file = noteNow().filePath;
 
   await ctx.page.keyboard.press('Meta+Shift+Backspace');
-  await ctx.page.waitForSelector('#toast:not(.hidden)');
-  const toast = await ctx.page.textContent('#toast');
+  const toast = await waitForToast(ctx.page, /^Moved "Trash test \d+" to the Trash|^Sent "Trash test \d+" to the Trash\. Restore it from there if you need it back\./);
   await waitUntil('the file left the notes folder', () => !fs.existsSync(file), 10000);
   const trashed = noteNow();
   const trashReadable = (() => { try { fs.readdirSync(path.join(os.homedir(), '.Trash')); return true; } catch (_) { return false; } })();
