@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { tmpDir } = require('../helpers/tmp.js');
-const { candidateDirs, detectTex, distributionOf } = require('../../src/tex-engine.mts');
+const { rng } = require('../helpers/rng.js');
+const { candidateDirs, detectTex, distributionOf, runQuietly } = require('../../src/tex-engine.mts');
 const { stopAllCompiles } = require('../../src/tex-compile.mts');
 const { TexService, NO_TEX } = require('../../src/tex-service.mts');
 
@@ -29,6 +30,119 @@ test('the candidates are PATH, MiKTeX for this user, MiKTeX for all users, then 
 test('NOTES_APP_TEX_DIR overrides every other place', () => {
   const dir = tmpDir('notes-tex-only-');
   assert.deepEqual(candidateDirs({ NOTES_APP_TEX_DIR: dir, PATH: process.env.PATH }), [path.resolve(dir)]);
+});
+
+const hostAt = (platform) => ({ platform, root: tmpDir('notes-tex-host-') });
+const hostEnv = (host, extra) => Object.assign({ PATH: tmpDir('notes-tex-path-'), SystemDrive: host.root }, extra);
+const made = (...parts) => { const dir = path.join(...parts); fs.mkdirSync(dir, { recursive: true }); return dir; };
+const fakeTexIn = (...parts) => copyFake(path.join(...parts));
+
+test('on macOS the candidates are PATH, MacTeX\'s texbin, TeX Live newest first, then Homebrew on Apple silicon and on Intel', () => {
+  const host = hostAt('darwin');
+  const env = hostEnv(host);
+  const texbin = made(host.root, 'Library', 'TeX', 'texbin');
+  const live25 = made(host.root, 'usr', 'local', 'texlive', '2025', 'bin', 'universal-darwin');
+  const live26 = made(host.root, 'usr', 'local', 'texlive', '2026', 'bin', 'universal-darwin');
+  made(host.root, 'usr', 'local', 'texlive', 'texmf-local');
+  const brewArm = made(host.root, 'opt', 'homebrew', 'bin');
+  const brewIntel = made(host.root, 'usr', 'local', 'bin');
+  made(host.root, 'usr', 'bin');
+  assert.deepEqual(candidateDirs(env, host), [env.PATH, texbin, live26, live25, brewArm, brewIntel]);
+});
+
+test('on Linux the candidates are PATH, TeX Live newest first for both architectures, then /usr/bin', () => {
+  const host = hostAt('linux');
+  const env = hostEnv(host);
+  const live25 = made(host.root, 'usr', 'local', 'texlive', '2025', 'bin', 'x86_64-linux');
+  const live26 = made(host.root, 'usr', 'local', 'texlive', '2026', 'bin', 'x86_64-linux');
+  const live26arm = made(host.root, 'usr', 'local', 'texlive', '2026', 'bin', 'aarch64-linux');
+  made(host.root, 'usr', 'local', 'texlive', '2026', 'bin', 'universal-darwin');
+  const usrBin = made(host.root, 'usr', 'bin');
+  made(host.root, 'Library', 'TeX', 'texbin');
+  assert.deepEqual(candidateDirs(env, host), [env.PATH, live26, live26arm, live25, usrBin]);
+});
+
+test('a platform other than Windows, macOS or Linux adds no fixed folders', () => {
+  const host = hostAt('freebsd');
+  const env = hostEnv(host);
+  made(host.root, 'usr', 'bin');
+  made(host.root, 'Library', 'TeX', 'texbin');
+  made(host.root, 'usr', 'local', 'texlive', '2026', 'bin', 'x86_64-linux');
+  assert.deepEqual(candidateDirs(env, host), [env.PATH]);
+});
+
+test('NOTES_APP_TEX_DIR overrides the macOS and Linux folders too', () => {
+  for (const platform of ['darwin', 'linux']) {
+    const host = hostAt(platform);
+    made(host.root, 'Library', 'TeX', 'texbin');
+    made(host.root, 'usr', 'bin');
+    const dir = tmpDir('notes-tex-only-');
+    assert.deepEqual(candidateDirs(hostEnv(host, { NOTES_APP_TEX_DIR: dir }), host), [path.resolve(dir)]);
+  }
+});
+
+test('property: TeX Live years come newest first on every platform, and other folder names are ignored (seeded, 40 layouts)', () => {
+  const rand = rng(2010);
+  const bins = { win32: 'windows', darwin: 'universal-darwin', linux: 'x86_64-linux' };
+  const platforms = Object.keys(bins);
+  for (let i = 0; i < 40; i++) {
+    const host = hostAt(platforms[i % platforms.length]);
+    const top = host.platform === 'win32' ? path.join(host.root, 'texlive') : path.join(host.root, 'usr', 'local', 'texlive');
+    const years = new Set();
+    const count = 1 + Math.floor(rand() * 6);
+    while (years.size < count) years.add(String(1996 + Math.floor(rand() * 104)));
+    for (const y of years) made(top, y, 'bin', bins[host.platform]);
+    for (const other of ['texmf-local', '20261', '202', 'v2026']) if (rand() < 0.5) made(top, other, 'bin', bins[host.platform]);
+    const found = candidateDirs(hostEnv(host), host).filter((d) => d.startsWith(top + path.sep)).map((d) => path.relative(top, d).split(path.sep)[0]);
+    assert.deepEqual(found, [...years].sort().reverse());
+  }
+});
+
+test('a Mac app opened from the Dock finds MacTeX, though its PATH has no TeX', async () => {
+  const host = hostAt('darwin');
+  const texbin = fakeTexIn(host.root, 'Library', 'TeX', 'texbin');
+  fakeTexIn(host.root, 'usr', 'local', 'texlive', '2026', 'bin', 'universal-darwin');
+  const found = await detectTex(hostEnv(host), runQuietly, host);
+  assert.ok(found.install, found.problem || 'not found');
+  assert.equal(found.install.dir, texbin);
+  assert.equal(found.install.distribution, 'Fake TeX 2026');
+});
+
+test('a Mac with only a Homebrew TeX finds it, on Apple silicon and on Intel', async () => {
+  for (const prefix of [['opt', 'homebrew', 'bin'], ['usr', 'local', 'bin']]) {
+    const host = hostAt('darwin');
+    const brew = fakeTexIn(host.root, ...prefix);
+    const found = await detectTex(hostEnv(host), runQuietly, host);
+    assert.ok(found.install, found.problem || 'not found in ' + prefix.join('/'));
+    assert.equal(found.install.dir, brew);
+  }
+});
+
+test('Linux with TeX Live 2025 and 2026 uses 2026', async () => {
+  const host = hostAt('linux');
+  fakeTexIn(host.root, 'usr', 'local', 'texlive', '2025', 'bin', 'x86_64-linux');
+  const live26 = fakeTexIn(host.root, 'usr', 'local', 'texlive', '2026', 'bin', 'x86_64-linux');
+  const found = await detectTex(hostEnv(host), runQuietly, host);
+  assert.ok(found.install, found.problem || 'not found');
+  assert.equal(found.install.dir, live26);
+  assert.equal(found.looked.indexOf(live26), 1);
+});
+
+test('Linux with only a distribution TeX in /usr/bin finds it', async () => {
+  const host = hostAt('linux');
+  const usrBin = fakeTexIn(host.root, 'usr', 'bin');
+  const found = await detectTex(hostEnv(host), runQuietly, host);
+  assert.ok(found.install, found.problem || 'not found');
+  assert.equal(found.install.dir, usrBin);
+});
+
+test('with nothing installed, each platform reports no TeX and the places it looked in', async () => {
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    const host = hostAt(platform);
+    const env = hostEnv(host);
+    const found = await detectTex(env, runQuietly, host);
+    assert.deepEqual(found, { install: null, looked: [env.PATH], problem: null }, platform);
+  }
 });
 
 test('no TeX anywhere is reported with the places looked at', async () => {
