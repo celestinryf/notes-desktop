@@ -53,8 +53,10 @@ test('store.linkFile loads text, edits write through, external edits are picked 
   assert.equal(n.body, '# Title\n\nbody\n');
   store.update(n.id, { body: '# Title\n\nedited\n' });
   assert.equal(fs.readFileSync(file, 'utf8'), '# Title\n\nedited\n', 'edit written to the file');
-  const again = await store.linkFile(file.toUpperCase());
-  assert.equal(again.id, n.id, 'case-insensitive dedupe');
+  const caseInsensitiveDisk = fs.existsSync(file.toUpperCase());
+  const sameFile = caseInsensitiveDisk ? file.toUpperCase() : path.join(dir, 'data') + path.sep + '..' + path.sep + 'notes.md';
+  const again = await store.linkFile(sameFile);
+  assert.equal(again.id, n.id, caseInsensitiveDisk ? 'case-insensitive dedupe' : 'another spelling of the same path links once');
   assert.equal(store.list().length, 1);
   await new Promise((r) => setTimeout(r, 20));
   fs.writeFileSync(file, 'changed outside\n');
