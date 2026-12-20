@@ -301,6 +301,13 @@ function sameEntry(a: string, b: string) {
   } catch (_) { return false; }
 }
 
+function renamedName(from: string, current: string, base: string, ext: string) {
+  const dir = path.dirname(from);
+  const target = path.join(dir, base + ext);
+  const inPlace = base.toLowerCase() === current.toLowerCase() && (!fs.existsSync(target) || sameEntry(from, target));
+  return inPlace ? base + ext : uniqueName(dir, base, ext);
+}
+
 function bytesBefore(file: string): Buffer | null {
   try { return fs.readFileSync(file); } catch (err) {
     if (err.code === 'ENOENT') return null;
@@ -2454,7 +2461,7 @@ class Store {
     const ext = path.extname(note.filePath) || '.md';
     const base = H.safeFilename(String(title || '').trim() || 'Untitled');
     if (base === stem(path.basename(note.filePath))) return note.title;
-    const name = base.toLowerCase() === stem(path.basename(note.filePath)).toLowerCase() ? base + ext : uniqueName(dir, base, ext);
+    const name = renamedName(note.filePath, stem(path.basename(note.filePath)), base, ext);
     const next = path.join(dir, name);
     files.move(note.filePath, next);
     note.filePath = next;
@@ -2853,7 +2860,7 @@ class Store {
       const parentDir = path.dirname(oldDir);
       assertVaultDirName(next);
       const wanted = H.safeFilename(next);
-      const named = wanted.toLowerCase() === path.basename(oldDir).toLowerCase() ? wanted : uniqueName(parentDir, wanted, '');
+      const named = renamedName(oldDir, path.basename(oldDir), wanted, '');
       const newDir = path.join(parentDir, named);
       this._withFiles((files) => {
         files.move(oldDir, newDir);

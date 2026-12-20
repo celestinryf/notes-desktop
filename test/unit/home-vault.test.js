@@ -447,3 +447,38 @@ test('an edit whose only effect is a file rename under the naming rules is saved
   const again = new Store(store.dir).load();
   assert.equal(again.get(n.id).filePath, path.join(dir, 'two spaces.md'), 'the new path was saved');
 });
+
+function caseSensitive(dir) {
+  const probe = path.join(dir, 'case-probe');
+  fs.writeFileSync(probe, '');
+  const sensitive = !fs.existsSync(path.join(dir, 'CASE-PROBE'));
+  fs.rmSync(probe);
+  return sensitive;
+}
+
+test('a case-only rename never replaces a different file or folder', () => {
+  const { store, dir } = homeStore();
+  const sensitive = caseSensitive(dir);
+  const plan = store.create({ title: 'plan', body: 'mine\n' });
+  const work = store.createFolder({ name: 'work' });
+  if (sensitive) {
+    fs.writeFileSync(path.join(dir, 'Plan.md'), 'theirs\n');
+    fs.mkdirSync(path.join(dir, 'Work'));
+    fs.writeFileSync(path.join(dir, 'Work', 'kept.md'), 'kept\n');
+  }
+  store.update(plan.id, { title: 'Plan' });
+  assert.equal(store.get(plan.id).title, 'Plan');
+  assert.equal(fs.readFileSync(store.get(plan.id).filePath, 'utf8'), 'mine\n');
+  if (sensitive) {
+    assert.equal(fs.readFileSync(path.join(dir, 'Plan.md'), 'utf8'), 'theirs\n', 'the other file is untouched');
+    assert.equal(path.basename(store.get(plan.id).filePath), 'Plan 2.md');
+  } else assert.equal(path.basename(store.get(plan.id).filePath), 'Plan.md', 'the file is renamed in place');
+  store.renameFolder(work.id, 'Work');
+  if (sensitive) {
+    assert.equal(fs.readFileSync(path.join(dir, 'Work', 'kept.md'), 'utf8'), 'kept\n', 'the other folder is untouched');
+    assert.equal(store.getFolder(work.id).dirPath, path.join(dir, 'Work 2'));
+  } else {
+    assert.equal(store.getFolder(work.id).dirPath, path.join(dir, 'Work'), 'the folder is renamed in place');
+    assert.ok(fs.readdirSync(dir).includes('Work'));
+  }
+});
