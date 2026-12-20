@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createLeaveGuard } = require('../../src/leave-guard.mts');
+const { rng } = require('../helpers/rng.js');
 
 test('a fresh guard says Notes is not leaving, and lets one update begin', () => {
   const guard = createLeaveGuard(() => false);
@@ -54,21 +55,20 @@ test('an update that finishes without quitting leaves nothing behind, so a resta
 });
 
 test('for seeded random sequences: at most one update is ever in flight, and a marked restart or a quit blocks every later update', () => {
-  let state = 31337;
-  const next = () => (state = (state * 1103515245 + 12345) & 0x7fffffff);
+  const rand = rng(31337);
   for (let round = 0; round < 300; round++) {
     let quitting = false;
     const guard = createLeaveGuard(() => quitting);
     const open = [];
     let restarted = false;
     for (let step = 0; step < 30; step++) {
-      const action = next() % 5;
+      const action = Math.floor(rand() * 5);
       if (action === 0) {
         const release = guard.beginUpdate();
         if (release) open.push(release);
         if (restarted || quitting) assert.equal(release, null);
       } else if (action === 1 && open.length > 0) {
-        open.splice(next() % open.length, 1)[0]();
+        open.splice(Math.floor(rand() * open.length), 1)[0]();
       } else if (action === 2) {
         guard.markRestarting();
         restarted = true;

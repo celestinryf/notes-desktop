@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const W = require('../../src/window-input.mts');
+const { rng } = require('../helpers/rng.js');
 
 const key = (o) => Object.assign({ type: 'keyDown', control: true, meta: false, alt: false, shift: false }, o);
 
@@ -88,8 +89,7 @@ test('isZoomAction accepts only in, out and reset', () => {
 });
 
 test('property: any run of zoom actions from any start stays inside the limits on half steps', () => {
-  let seed = 4242;
-  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const rnd = rng(4242);
   const actions = ['in', 'out', 'reset'];
   for (let run = 0; run < 300; run++) {
     let level = (rnd() - 0.5) * 40;

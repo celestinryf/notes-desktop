@@ -7,6 +7,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { NoteIndex, indexNoteOf, queryGrams, INDEX_VERSION } = require('../../src/note-index.mts');
 const { Store } = require('../../src/store.mts');
 const { tmpDir } = require('../helpers/tmp');
+const { rng } = require('../helpers/rng');
 
 function makeStore() {
   let t = 1_000_000;
@@ -92,17 +93,17 @@ test('deleting forever and emptying the trash remove the text from the index fil
 test('an index rebuilt from scratch answers exactly like one kept up to date, and like a full scan', () => {
   const store = makeStore();
   const index = indexFor(store);
-  let seed = 11;
-  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const rnd = rng(11);
   const pick = (a) => a[Math.floor(rnd() * a.length)];
   const words = ['Hello', 'zebra', 'İstanbul', 'οδος', 'émile', '😀 smile', 'a"b', "it's", '日本語の文', 'the', 'people', 'world', 'naïve', 'ab'];
   const text = () => Array.from({ length: 2 + Math.floor(rnd() * 12) }, () => pick(words)).join(pick([' ', '\n']));
   const ids = () => store.notes.map((n) => n.id);
+  const readable = (id) => { const view = store.publicNote(store.get(id)); return !view.locked || view.unlocked; };
   for (let step = 0; step < 300; step++) {
     const r = rnd();
     const some = ids();
     if (r < 0.35 || !some.length) store.create({ title: rnd() < 0.4 ? text() : '', body: text() + (some.length && rnd() < 0.3 ? ' note://' + pick(some) : ''), tags: rnd() < 0.3 ? ['zebra'] : [] });
-    else if (r < 0.65) store.update(pick(some), { body: text() + (rnd() < 0.3 ? ' NOTE://' + pick(some) : '') });
+    else if (r < 0.65) { const editable = some.filter(readable); if (editable.length) store.update(pick(editable), { body: text() + (rnd() < 0.3 ? ' NOTE://' + pick(some) : '') }); }
     else if (r < 0.72) store.trash(pick(some));
     else if (r < 0.78) store.restore(pick(some));
     else if (r < 0.83) store.destroy(pick(some));

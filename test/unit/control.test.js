@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { COMMAND_NAMES, parseHistoryRemote, noteRowOf, handleLine } = require('../../src/control.mts');
 const { TOKEN, fakeHost, row } = require('../helpers/control-host');
+const { rng } = require('../helpers/rng');
 
 const ask = (host, command, args, token = TOKEN) => handleLine(JSON.stringify({ token, command, args }), TOKEN, host);
 
@@ -52,13 +53,12 @@ test('parseHistoryRemote refuses anything that is not a plain https GitHub repos
 });
 
 test('parseHistoryRemote: for any seeded random text it returns null, empty, or an https GitHub .git address that it would accept again unchanged', () => {
-  let state = 424242;
-  const next = () => (state = (state * 1103515245 + 12345) & 0x7fffffff);
+  const rand = rng(424242);
   const alphabet = 'abAB09-_.:/@?#% \\';
   const seeds = ['https://github.com/', 'https://github.com/a/', 'https://', ''];
   for (let round = 0; round < 3000; round++) {
-    const tail = Array.from({ length: next() % 24 }, () => alphabet[next() % alphabet.length]).join('');
-    const text = seeds[next() % seeds.length] + tail;
+    const tail = Array.from({ length: Math.floor(rand() * 24) }, () => alphabet[Math.floor(rand() * alphabet.length)]).join('');
+    const text = seeds[Math.floor(rand() * seeds.length)] + tail;
     const parsed = parseHistoryRemote(text);
     if (parsed === null || parsed === '') continue;
     assert.match(parsed, /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]+\.git$/, text);

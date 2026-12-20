@@ -8,6 +8,7 @@ const createMarkdownIt = require('markdown-it');
 const M = require('../../src/shared/math.mts');
 const H = require('../../src/shared/helpers.mts');
 const { tmpDir } = require('../helpers/tmp.js');
+const { rng } = require('../helpers/rng.js');
 
 function parser() {
   const md = createMarkdownIt({ html: true });
@@ -174,8 +175,7 @@ test('escapeMathOpeners reads a backslash before a line break the way the math p
 });
 
 test('property: after escapeMathOpeners nothing opens math and the text reads the same (seeded, 3000 strings)', () => {
-  let seed = 2026;
-  const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const rand = rng(2026);
   const chars = '$$$ab5 *.\\\n';
   for (let i = 0; i < 3000; i++) {
     const s = Array.from({ length: 1 + Math.floor(rand() * 16) }, () => chars[Math.floor(rand() * chars.length)]).join('');
@@ -481,8 +481,7 @@ function codeSpanEnds(s) {
 }
 
 test('property: escapeMathOpeners matches escaping one dollar at a time from the right, re-reading the text after each (seeded, 20000 strings)', () => {
-  let seed = 4242;
-  const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const rand = rng(4242);
   const chars = '$$$$ab5 \t\r\n\n\\\\`';
   for (let i = 0; i < 20000; i++) {
     const s = Array.from({ length: Math.floor(rand() * 24) }, () => chars[Math.floor(rand() * chars.length)]).join('');
