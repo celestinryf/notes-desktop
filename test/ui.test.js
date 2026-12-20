@@ -2453,6 +2453,21 @@ test('plain Cmd+Backspace on a Mac moves the open note to the trash, but never f
   }
 });
 
+test('trashing a note straight after typing its title names that title in the toast', async () => {
+  await page.keyboard.press('ControlOrMeta+n');
+  await page.waitForSelector('#titleInput');
+  await page.fill('#titleInput', 'Quick trash');
+  await page.keyboard.press('ControlOrMeta+Shift+Delete');
+  try {
+    await waitFor('the note is trashed', () => findNote('Quick trash') && !!findNote('Quick trash').trashedAt);
+    await waitForToast(page, /^Moved "Quick trash" to/);
+  } finally {
+    const note = findNote('Quick trash');
+    if (note) await page.evaluate((noteId) => window.notesApi.notes.destroy(noteId), note.id);
+    await page.click('.nav-item[data-view="all"]');
+  }
+});
+
 test('settings: Keep Notes up to date is on by default, saves off, and Check for updates reports the harness mode', async () => {
   assert.equal(readNotes().settings.autoUpdate, true);
   await page.keyboard.press('ControlOrMeta+,');
