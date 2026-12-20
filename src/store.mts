@@ -276,7 +276,8 @@ function writeFileAtomic(file: string, text: string) {
   }
 }
 
-function parseLibrary(text: string): { library: Record<string, unknown>; error: null } | { library: null; error: Error } {
+function parseLibrary(text: string | null): { library: Record<string, unknown>; error: null } | { library: null; error: Error } {
+  if (text === null) return { library: null, error: new Error('notes.json is not valid UTF-8') };
   let raw: unknown;
   try { raw = JSON.parse(text); } catch (err) { return { library: null, error: err }; }
   return isRecord(raw) ? { library: raw, error: null } : { library: null, error: new Error('notes.json holds no notes library') };
@@ -435,24 +436,46 @@ function backupStamp(name: string) {
   return name.startsWith('notes-') && name.endsWith('.json') ? H.parseFileStamp(name.slice('notes-'.length, -'.json'.length)) : null;
 }
 
-function readWithRetry(file: string): { text: string | null; error: Error | null } {
+function readWithRetry(file: string): { bytes: Buffer | null; error: Error | null } {
   let error: Error | null = null;
   for (let attempt = 0; attempt < 6; attempt++) {
-    try { return { text: fs.readFileSync(file, 'utf8'), error: null }; } catch (err) {
-      if (err.code === 'ENOENT') return { text: null, error: null };
+    try { return { bytes: fs.readFileSync(file), error: null }; } catch (err) {
+      if (err.code === 'ENOENT') return { bytes: null, error: null };
       error = err;
       sleepSync(50 * (attempt + 1));
     }
   }
-  return { text: null, error };
+  return { bytes: null, error };
+}
+
+const UTF8_KEEPING_BOM = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function decodeUtf8(bytes: Uint8Array): string | null {
+  try { return UTF8_KEEPING_BOM.decode(bytes); } catch (_) { return null; }
 }
 
 function parseLine(line: string): unknown {
   try { return JSON.parse(line); } catch (_) { return null; }
 }
 
-function parseJournal(text: string) {
-  const lines = text.split('\n').filter((l) => l.trim()).map(parseLine);
+function parseUtf8(bytes: Uint8Array): unknown {
+  const text = decodeUtf8(bytes);
+  return text === null ? null : parseLine(text);
+}
+
+function splitLines(bytes: Buffer): Buffer[] {
+  const lines: Buffer[] = [];
+  let start = 0;
+  for (let end = bytes.indexOf(0x0a); end !== -1; end = bytes.indexOf(0x0a, start)) {
+    lines.push(bytes.subarray(start, end));
+    start = end + 1;
+  }
+  lines.push(bytes.subarray(start));
+  return lines;
+}
+
+function parseJournal(bytes: Buffer) {
+  const lines = splitLines(bytes).map(decodeUtf8).filter((l) => l === null || l.trim()).map((l) => (l === null ? null : parseLine(l)));
   const first = lines[0];
   const header = isRecord(first) && !Object.hasOwn(first, 'change') ? first : null;
   const journalId = header && typeof header.journalId === 'string' ? header.journalId : null;
@@ -495,14 +518,14 @@ function readLibrary(dir: string): Record<string, unknown> | null {
   const file = path.join(dir, 'notes.json');
   const readBase = () => {
     const base = readWithRetry(file);
-    const raw = base.text === null ? null : parseLine(base.text);
+    const raw = base.bytes === null ? null : parseUtf8(base.bytes);
     return isRecord(raw) ? raw : null;
   };
   let raw = readBase();
   for (let attempt = 0; raw && attempt < 3; attempt++) {
     const read = readWithRetry(path.join(dir, 'notes.journal'));
-    if (read.text === null) return raw;
-    const journal = parseJournal(read.text);
+    if (read.bytes === null) return raw;
+    const journal = parseJournal(read.bytes);
     if (journal.header && journal.journalId && raw.journalId === journal.journalId) return replayJournal(raw, journal.records, !baseMatches(file, journal.header));
     const again = readBase();
     if (!again || again.journalId === raw.journalId) return raw;
@@ -892,13 +915,14 @@ class Store {
     this.unannounced = [];
     const stampBeforeRead = stampOf(this.file);
     const base = readWithRetry(this.file);
-    const stamp = base.text === null ? null : stampBeforeRead;
+    const stamp = base.bytes === null ? null : stampBeforeRead;
     if (base.error) {
       this.loadError = base.error;
       this.saveBlocked = true;
-    } else if (base.text !== null) {
-      this.baseBytes = base.text.length;
-      const parsed = parseLibrary(base.text);
+    } else if (base.bytes !== null) {
+      const text = decodeUtf8(base.bytes);
+      this.baseBytes = text === null ? 0 : text.length;
+      const parsed = parseLibrary(text);
       if (parsed.library) {
         raw = parsed.library;
       } else {
@@ -989,9 +1013,9 @@ class Store {
 
   _loadNewestBackup(): unknown {
     for (const f of this._backupsOldestFirst(this.now()).reverse()) {
-      let text: string;
-      try { text = fs.readFileSync(path.join(this.backupDir, f), 'utf8'); } catch (_) { continue; }
-      const doc = parseLine(text);
+      let bytes: Buffer;
+      try { bytes = fs.readFileSync(path.join(this.backupDir, f)); } catch (_) { continue; }
+      const doc = parseUtf8(bytes);
       if (isRecord(doc)) return doc;
     }
     return null;
@@ -1005,8 +1029,8 @@ class Store {
       this.saveBlocked = true;
       return raw;
     }
-    if (read.text === null) return raw;
-    const journal = parseJournal(read.text);
+    if (read.bytes === null) return raw;
+    const journal = parseJournal(read.bytes);
     if (!journal.header || !journal.journalId || !isRecord(raw) || raw.journalId !== journal.journalId) {
       if (!journal.records.length) return raw;
       if (this.recoveredFromBackup) this.staleJournal = true;
@@ -1018,7 +1042,7 @@ class Store {
     const baseWasEdited = !baseMatches(this.file, journal.header);
     this.journalId = journal.journalId;
     this.journalReady = !baseWasEdited;
-    this.journalBytes = Buffer.byteLength(read.text);
+    this.journalBytes = read.bytes.length;
     this.journalRecords = journal.records.length;
     return replayJournal(raw, journal.records, baseWasEdited, this.touched);
   }
@@ -1107,8 +1131,8 @@ class Store {
 
   _readOutsideEdit(setAsideUnreadable: boolean): OutsideEdit {
     const read = readWithRetry(this.file);
-    if (read.text === null && !read.error) return { kind: 'restored' };
-    const doc = read.text === null ? null : parseLine(read.text);
+    if (read.bytes === null && !read.error) return { kind: 'restored' };
+    const doc = read.bytes === null ? null : parseUtf8(read.bytes);
     if (!isRecord(doc)) return setAsideUnreadable ? { kind: 'set-aside', file: this._setAside() } : { kind: 'unreadable' };
     if (this.base.journalId === null || doc.journalId !== this.base.journalId) return { kind: 'set-aside', file: this._setAside() };
     return this._mergeOutside(doc);
