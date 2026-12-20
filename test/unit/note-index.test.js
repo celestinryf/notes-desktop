@@ -7,6 +7,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { NoteIndex, indexNoteOf, queryGrams, INDEX_VERSION } = require('../../src/note-index.mts');
 const { Store } = require('../../src/store.mts');
 const { tmpDir } = require('../helpers/tmp');
+const { rng } = require('../helpers/rng');
 
 function makeStore() {
   let t = 1_000_000;
@@ -92,8 +93,7 @@ test('deleting forever and emptying the trash remove the text from the index fil
 test('an index rebuilt from scratch answers exactly like one kept up to date, and like a full scan', () => {
   const store = makeStore();
   const index = indexFor(store);
-  let seed = 11;
-  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const rnd = rng(11);
   const pick = (a) => a[Math.floor(rnd() * a.length)];
   const words = ['Hello', 'zebra', 'İstanbul', 'οδος', 'émile', '😀 smile', 'a"b', "it's", '日本語の文', 'the', 'people', 'world', 'naïve', 'ab'];
   const text = () => Array.from({ length: 2 + Math.floor(rnd() * 12) }, () => pick(words)).join(pick([' ', '\n']));

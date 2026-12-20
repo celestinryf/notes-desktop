@@ -4,13 +4,9 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { MENU_COMMANDS, MENU_COMMAND_LIST, macAccelerator, menuCommand } = require('../../src/shared/menu-commands.mts');
+const { rng } = require('../helpers/rng.js');
 
 const ELECTRON_MODIFIERS = new Set(['Command', 'Control', 'Alt', 'Shift']);
-
-function seeded(seed) {
-  let s = seed;
-  return () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
-}
 
 test('every command id, label and shortcut appears once', () => {
   for (const field of ['id', 'label', 'keys']) {
@@ -83,7 +79,7 @@ test('every menu shortcut becomes a Command shortcut, never a Control one, which
 });
 
 test('property: outside the Mac chord remaps checked above (Ctrl+Y), macAccelerator keeps the key, uses only Electron modifier names, and drops no modifier', () => {
-  const rnd = seeded(20261211);
+  const rnd = rng(20261211);
   const keysPool = [...'ABCDEFGHIJKLMNOPQRSTUVWXZ0123456789,.;/=-`\''].concat(['F1', 'F12', 'Enter', 'Tab', 'Up', 'PageDown']);
   const modifierPool = ['Ctrl', 'Shift', 'Alt'];
   for (let i = 0; i < 2000; i++) {

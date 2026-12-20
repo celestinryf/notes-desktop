@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const T = require('../../src/shared/themes.mts');
+const { rng } = require('../helpers/rng.js');
 
 const HEX = /^#[0-9a-f]{6}$/;
 const premade = Object.keys(T.SCHEMES).filter((id) => !T.SCHEMES[id].builtIn);
@@ -41,9 +42,8 @@ test('the built-in scheme sets nothing; a premade one and custom colours set the
 });
 
 test('random seeds never produce unreadable text', () => {
-  let x = 12345;
-  const rnd = () => { x = (x * 1103515245 + 12345) & 0x7fffffff; return x; };
-  const hex = () => '#' + (rnd() & 0xffffff).toString(16).padStart(6, '0');
+  const rand = rng(12345);
+  const hex = () => '#' + Math.floor(rand() * 0x1000000).toString(16).padStart(6, '0');
   for (let i = 0; i < 400; i++) {
     const seed = { background: hex(), text: hex(), accent: hex() };
     assertReadable(T.derive(seed), JSON.stringify(seed), 4.5);
