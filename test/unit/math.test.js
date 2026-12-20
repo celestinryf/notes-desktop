@@ -275,6 +275,11 @@ const DOCS = {
   emptyBlock: [{ type: 'blockMath', attrs: { latex: '' } }],
 };
 
+function linuxElectronFlags() {
+  if (process.platform !== 'linux') return [];
+  return process.geteuid() === 0 ? ['--ozone-platform=headless', '--no-sandbox'] : ['--ozone-platform=headless'];
+}
+
 let editorRun = null;
 function runEditor() {
   if (editorRun) return editorRun;
@@ -284,7 +289,7 @@ function runEditor() {
   fs.writeFileSync(casesFile, JSON.stringify({ markdown: CORPUS, docs: Object.values(DOCS) }));
   const env = Object.assign({}, process.env);
   delete env.ELECTRON_RUN_AS_NODE;
-  const run = spawnSync(require('electron'), [path.join(__dirname, '..', 'fixtures', 'editor-roundtrip.js'), casesFile, outFile], { env, timeout: 60000, encoding: 'utf8' });
+  const run = spawnSync(require('electron'), [...linuxElectronFlags(), path.join(__dirname, '..', 'fixtures', 'editor-roundtrip.js'), casesFile, outFile], { env, timeout: 60000, encoding: 'utf8' });
   assert.ok(fs.existsSync(outFile), 'the editor window wrote no results: ' + (run.stderr || run.error || ''));
   const out = JSON.parse(fs.readFileSync(outFile, 'utf8'));
   assert.ok(Array.isArray(out.markdown), String(out.error));

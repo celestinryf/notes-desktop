@@ -28,6 +28,12 @@ function write(file, text, mtime) {
 
 const moveInto = (dir, name) => async (p) => { fs.renameSync(p, path.join(dir, name || path.basename(p))); };
 
+function asUserWithoutRootReads(fn) {
+  if (process.geteuid?.() !== 0) return fn();
+  process.seteuid(65534);
+  try { return fn(); } finally { process.seteuid(0); }
+}
+
 test('systemBinOf: the Recycle Bin on Windows, the Trash on a Mac, none elsewhere', () => {
   assert.equal(systemBinOf('win32'), 'Recycle Bin');
   assert.equal(systemBinOf('Win32'), 'Recycle Bin');
@@ -164,8 +170,11 @@ test('binReachable is true only while the bin folder can be opened', () => {
 test('binReachable is false for a bin folder this user may not read, as with a Trash behind Full Disk Access', { skip: process.platform === 'win32' && 'folder modes do not block reading on Windows' }, () => {
   const s = macSetup();
   try {
+    fs.chmodSync(s.root, 0o755);
+    const plan = path.join(s.trash, 'Plan.md');
+    assert.equal(asUserWithoutRootReads(() => binReachable(plan)), true);
     fs.chmodSync(s.trash, 0o000);
-    assert.equal(binReachable(path.join(s.trash, 'Plan.md')), false);
+    assert.equal(asUserWithoutRootReads(() => binReachable(plan)), false);
   } finally {
     fs.chmodSync(s.trash, 0o755);
     s.cleanup();
