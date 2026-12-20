@@ -368,10 +368,8 @@ class FileSteps {
   }
 
   writeText(file: string, body: string) {
-    const before = bytesBefore(file);
-    const mtime = F.writeTextInPlace(file, body);
-    this.done.push({ kind: 'rewrote', file, before });
-    return mtime;
+    this.done.push({ kind: 'rewrote', file, before: bytesBefore(file) });
+    return F.writeTextInPlace(file, body);
   }
 
   replaceFile(file: string, text: string) {

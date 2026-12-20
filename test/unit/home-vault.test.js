@@ -482,3 +482,33 @@ test('a case-only rename never replaces a different file or folder', () => {
     assert.ok(fs.readdirSync(dir).includes('Work'));
   }
 });
+
+test('a note file write that fails halfway gets its old bytes back, and a file that cannot be read stops the edit', (t) => {
+  const { store } = homeStore();
+  const n = store.create({ title: 'Plan', body: 'the old text, long enough to cut short\n' });
+  const file = n.filePath;
+  const old = fs.readFileSync(file);
+  const write = fs.writeFileSync;
+  let cut = false;
+  t.mock.method(fs, 'writeFileSync', (target, data, ...rest) => {
+    if (target !== file || cut) return write(target, data, ...rest);
+    cut = true;
+    write(target, String(data).slice(0, 5), ...rest);
+    throw Object.assign(new Error('EIO: i/o error, write'), { code: 'EIO' });
+  });
+  assert.throws(() => store.update(n.id, { body: 'the new text\n' }), /EIO/);
+  t.mock.restoreAll();
+  assert.ok(cut);
+  assert.deepEqual(fs.readFileSync(file), old, 'the old bytes are back');
+  assert.equal(store.get(n.id).body, old.toString('utf8'));
+  const locked = store.create({ title: 'Locked out', body: 'kept text\n' });
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (target, ...rest) => {
+    if (target === locked.filePath) throw Object.assign(new Error('EACCES: permission denied, open'), { code: 'EACCES' });
+    return read(target, ...rest);
+  });
+  assert.throws(() => store.update(locked.id, { body: 'the new text\n' }), /EACCES/);
+  t.mock.restoreAll();
+  assert.equal(fs.readFileSync(locked.filePath, 'utf8'), 'kept text\n', 'a file that could not be read first is not written');
+  assert.equal(store.get(locked.id).body, 'kept text\n');
+});
