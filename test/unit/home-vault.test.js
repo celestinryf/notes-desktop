@@ -6,6 +6,23 @@ const path = require('path');
 const { Store } = require('../../src/store.mts');
 const { tmpDir } = require('../helpers/tmp');
 
+const diskFull = () => Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+
+function tree(dir) {
+  const out = {};
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      const rel = path.relative(dir, p);
+      if (e.isDirectory()) { out[rel + path.sep] = ''; walk(p); } else out[rel] = fs.readFileSync(p, 'utf8');
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+const library = (store) => JSON.parse(JSON.stringify({ notes: store.notes, folders: store.folders, vaults: store.vaults }));
+
 function homeStore() {
   let t = 1_000_000;
   const store = new Store(tmpDir('notes-home-data-'), { now: () => (t += 1000) }).load();
@@ -305,4 +322,68 @@ test('on a Mac, restoring from a Trash Notes may no longer open says so, and kee
   } finally {
     fs.chmodSync(trash, 0o755);
   }
+});
+
+test('a folder rename whose save fails puts its directory back, and so does every other file step of a failed save', async () => {
+  const { store, dir, home } = homeStore();
+  const work = store.createFolder({ name: 'Work' });
+  const deep = store.createFolder({ name: 'Deep', parentId: work.id });
+  const plan = store.create({ title: 'Plan', body: 'plan text\n', folderId: work.id });
+  const ideas = store.create({ body: '# Ideas\none\n# More\ntwo\n', folderId: deep.id });
+  const loose = store.create({ body: '# Loose\n' });
+  store.trash(loose.id);
+  const disk = tree(dir);
+  const before = library(store);
+  const realSave = store.save.bind(store);
+  store.save = () => { throw diskFull(); };
+  const attempts = {
+    'rename a folder': () => store.renameFolder(work.id, 'Projects'),
+    'move a folder': () => store.moveFolder(deep.id, null),
+    'place a folder': () => store.placeFolder(deep.id, null, null),
+    'delete a folder': () => store.deleteFolder(work.id),
+    'make a folder': () => store.createFolder({ name: 'New', parentId: deep.id }),
+    'make a note': () => store.create({ title: 'Fresh', body: 'x', folderId: deep.id }),
+    'make a web link': () => store.createWebLink('http://localhost:5173', work.id),
+    'edit a note': () => store.update(plan.id, { body: 'changed\n' }),
+    'retitle a note': () => store.update(plan.id, { title: 'Renamed' }),
+    'move a note': () => store.update(ideas.id, { folderId: null }),
+    'trash a note': () => store.trash(plan.id),
+    'restore a note': () => store.restore(loose.id),
+    'lock a note': () => store.lockNote(plan.id, 'pw'),
+    'split a note': () => store.splitIntoBook(ideas.id),
+  };
+  for (const [name, attempt] of Object.entries(attempts)) {
+    assert.throws(attempt, /ENOSPC/, name);
+    assert.deepEqual(tree(dir), disk, name + ': the files are as before');
+    assert.deepEqual(library(store), before, name + ': the library is as before');
+  }
+  store.save = realSave;
+  const again = new Store(store.dir).load();
+  assert.deepEqual(library(again), before);
+  const scan = await again.scanVault(home.id);
+  assert.deepEqual([scan.added, scan.removed, scan.updated], [0, 0, 0]);
+});
+
+test('an undo never moves a file onto a path taken since, and a step that cannot be undone keeps the new state for a full save', () => {
+  const { store, dir } = homeStore();
+  const work = store.createFolder({ name: 'Work' });
+  const plan = store.create({ title: 'Plan', body: 'plan text\n', folderId: work.id });
+  const realSave = store.save.bind(store);
+  store.save = () => { fs.mkdirSync(path.join(dir, 'Work')); throw diskFull(); };
+  assert.throws(() => store.renameFolder(work.id, 'Projects'), /ENOSPC/);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'Work')), [], 'the directory that took the old name is left alone');
+  assert.equal(store.getFolder(work.id).dirPath, path.join(dir, 'Projects'));
+  assert.equal(store.getFolder(work.id).name, 'Projects');
+  assert.equal(store.get(plan.id).filePath, path.join(dir, 'Projects', 'Plan.md'));
+  assert.equal(fs.readFileSync(path.join(dir, 'Projects', 'Plan.md'), 'utf8'), 'plan text\n');
+  store.save = () => { fs.writeFileSync(path.join(dir, 'Later', 'dropped in.md'), 'x'); throw diskFull(); };
+  assert.throws(() => store.createFolder({ name: 'Later' }), /ENOSPC/);
+  const later = store.folders.find((f) => f.name === 'Later');
+  assert.ok(later && fs.existsSync(later.dirPath), 'a directory that is no longer empty stays, and so does its folder');
+  store.save = realSave;
+  store.update(plan.id, { pinned: true });
+  const again = new Store(store.dir).load();
+  assert.equal(again.getFolder(work.id).dirPath, path.join(dir, 'Projects'), 'the next save wrote the kept state in full');
+  assert.equal(again.get(plan.id).filePath, path.join(dir, 'Projects', 'Plan.md'));
+  assert.ok(again.getFolder(later.id));
 });
