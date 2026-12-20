@@ -387,3 +387,26 @@ test('an undo never moves a file onto a path taken since, and a step that cannot
   assert.equal(again.get(plan.id).filePath, path.join(dir, 'Projects', 'Plan.md'));
   assert.ok(again.getFolder(later.id));
 });
+
+test('delete forever keeps the file until the save lands, and puts it back when the save fails', () => {
+  const { store, dir } = homeStore();
+  const live = store.create({ title: 'Live', body: 'live text\n' });
+  const binned = store.create({ title: 'Binned', body: 'binned text\n' });
+  store.trash(binned.id);
+  const disk = tree(dir);
+  const realSave = store.save.bind(store);
+  let during = null;
+  store.save = () => { during = tree(dir); throw diskFull(); };
+  assert.throws(() => store.destroy(live.id), /ENOSPC/);
+  assert.equal(during['.Live.md.notes-removed'], 'live text\n', 'the file waits beside its old name while the save runs');
+  assert.deepEqual(tree(dir), disk);
+  assert.throws(() => store.destroy(binned.id), /ENOSPC/);
+  assert.throws(() => store.emptyTrash(), /ENOSPC/);
+  assert.deepEqual(tree(dir), disk, 'every file is back where it was');
+  assert.ok(store.get(live.id) && store.get(binned.id));
+  store.save = realSave;
+  assert.equal(store.destroy(live.id), true);
+  assert.equal(store.emptyTrash(), 1);
+  assert.deepEqual(tree(dir), { ['.trash' + path.sep]: '' }, 'the files are gone and nothing is left beside them');
+  assert.deepEqual(new Store(store.dir).load().notes, []);
+});

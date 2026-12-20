@@ -2563,9 +2563,9 @@ class Store {
     return !!(note.vaultId && !note.trashedAt && note.filePath && fs.existsSync(note.filePath));
   }
 
-  _removeTrashedFile(note: FileNote) {
+  _removeTrashedFile(files: FileSteps, note: FileNote) {
     if (H.isRecycleBinPath(note.filePath)) removeFromBin(note.filePath);
-    else fs.rmSync(note.filePath);
+    else files.removeAfterCommit(note.filePath);
   }
 
   _drop(ids: string[]) {
@@ -2598,16 +2598,20 @@ class Store {
     const note = this.get(id);
     if (!note) return false;
     this.relock(id);
-    if (this._hasTrashedFile(note)) this._removeTrashedFile(note);
-    else if (this._hasLiveVaultFile(note)) fs.rmSync(note.filePath);
-    return this._drop([id]) > 0;
+    return this._withFiles((files) => {
+      if (this._hasTrashedFile(note)) this._removeTrashedFile(files, note);
+      else if (this._hasLiveVaultFile(note)) files.removeAfterCommit(note.filePath);
+      return this._drop([id]) > 0;
+    });
   }
 
   emptyTrash() {
     if (!this.notes.some((n) => n.trashedAt)) return 0;
-    for (const n of this.notes) if (this._hasTrashedFile(n)) { try { this._removeTrashedFile(n); } catch (_) {  } }
-    for (const n of this.notes) if (n.trashedAt) this.relock(n.id);
-    return this._drop(this.notes.filter((n) => n.trashedAt).map((n) => n.id));
+    return this._withFiles((files) => {
+      for (const n of this.notes) if (this._hasTrashedFile(n)) { try { this._removeTrashedFile(files, n); } catch (_) {  } }
+      for (const n of this.notes) if (n.trashedAt) this.relock(n.id);
+      return this._drop(this.notes.filter((n) => n.trashedAt).map((n) => n.id));
+    });
   }
 
   tags() {
