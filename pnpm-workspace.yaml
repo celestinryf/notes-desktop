@@ -5,4 +5,5 @@ allowBuilds:
 nodeLinker: hoisted
 overrides:
   '@electron/rebuild>node-gyp': 13.2.0
+  glob@<14.0.6: 14.0.6
   tar@<8.0.2: 8.0.2
