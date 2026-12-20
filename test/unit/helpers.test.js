@@ -199,6 +199,34 @@ test('displayAccelerator names the Mac keys on a Mac and keeps the other names e
   assert.equal(H.displayAccelerator('CommandOrControl+Alt+N', false), 'Ctrl + Alt + N');
 });
 
+test('displayAccelerator shows a key named like an Object.prototype member as that name on a Mac', () => {
+  assert.equal(H.displayAccelerator('Ctrl+constructor', true), 'Control + constructor');
+  assert.equal(H.displayAccelerator('Ctrl+toString', true), 'Control + toString');
+  assert.equal(H.displayAccelerator('Ctrl+__proto__', true), 'Control + __proto__');
+});
+
+test('property: a Mac hotkey label ends with the key or its Mac name and never shows JavaScript internals (seeded)', () => {
+  const rand = rng(11);
+  const macNames = ['Cmd', 'Control', 'Option'];
+  const memberNames = Object.getOwnPropertyNames(Object.prototype);
+  const keys = ['', 'N', 'F9', 'Space', 'cmd', 'Option', 'META', ...memberNames, ...memberNames.map((k) => k.toUpperCase()), ...memberNames.map((k) => k.charAt(0).toUpperCase() + k.slice(1))];
+  const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$ .-';
+  for (let i = 0; i < 20000; i++) {
+    const length = Math.floor(rand() * 16);
+    let key = '';
+    for (let c = 0; c < length; c++) key += alphabet[Math.floor(rand() * alphabet.length)];
+    keys.push(key);
+  }
+  for (const key of keys) {
+    const shown = H.displayAccelerator('Ctrl+' + key, true);
+    assert.ok(shown.startsWith('Control + '), shown);
+    const tail = shown.slice('Control + '.length);
+    assert.ok(tail === key || macNames.includes(tail), JSON.stringify([key, shown]));
+    assert.doesNotMatch(shown, /function|\[native code\]/, JSON.stringify(key));
+  }
+  for (const key of memberNames) assert.equal(H.displayAccelerator('Ctrl+' + key, true), 'Control + ' + key);
+});
+
 test('parseAccelerator reads back what a Mac shows and words its advice for the Mac', () => {
   assert.deepEqual(H.parseAccelerator('Cmd+Option+N', true), { ok: true, value: 'Cmd+Option+N' });
   assert.deepEqual(H.parseAccelerator('Control+Option+Space', true), { ok: true, value: 'Control+Option+Space' });
