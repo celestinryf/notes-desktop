@@ -1,13 +1,18 @@
 'use strict';
+const { setTimeout: sleep } = require('node:timers/promises');
 
 async function waitForToast(page, pattern, timeoutMs = 10000) {
-  const shown = await page.waitForFunction(({ source, flags }) => {
-    const toast = document.getElementById('toast');
-    if (!toast || toast.classList.contains('hidden')) return null;
-    const text = toast.textContent || '';
-    return new RegExp(source, flags).test(text) ? text : null;
-  }, { source: pattern.source, flags: pattern.flags }, { timeout: timeoutMs, polling: 100 });
-  return shown.jsonValue();
+  const start = Date.now();
+  let seen = null;
+  while (Date.now() - start < timeoutMs) {
+    seen = await page.evaluate(() => {
+      const toast = document.getElementById('toast');
+      return toast && !toast.classList.contains('hidden') ? toast.textContent || '' : null;
+    });
+    if (seen !== null && pattern.test(seen)) return seen;
+    await sleep(100);
+  }
+  throw new Error('Timed out waiting for a toast matching ' + pattern + (seen === null ? '; no toast showed' : '; the toast said ' + JSON.stringify(seen)));
 }
 
 module.exports = { waitForToast };

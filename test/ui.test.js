@@ -2455,7 +2455,7 @@ test('plain Cmd+Backspace on a Mac moves the open note to the trash, but never f
 
 test('trashing a note straight after typing its title names that title in the toast', async () => {
   await page.keyboard.press('ControlOrMeta+n');
-  await page.waitForSelector('#titleInput');
+  await waitForDom(() => document.activeElement && document.activeElement.id === 'titleInput' && document.getElementById('titleInput').value === '');
   await page.fill('#titleInput', 'Quick trash');
   await page.keyboard.press('ControlOrMeta+Shift+Delete');
   try {
