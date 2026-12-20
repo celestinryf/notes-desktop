@@ -410,3 +410,28 @@ test('delete forever keeps the file until the save lands, and puts it back when 
   assert.deepEqual(tree(dir), { ['.trash' + path.sep]: '' }, 'the files are gone and nothing is left beside them');
   assert.deepEqual(new Store(store.dir).load().notes, []);
 });
+
+test('a new note file never replaces a file that appears after its name was chosen', (t) => {
+  const { store, dir } = homeStore();
+  const taken = path.join(dir, 'Plan.md');
+  const exists = fs.existsSync;
+  let appeared = false;
+  t.mock.method(fs, 'existsSync', (p) => {
+    if (p !== taken || appeared) return exists(p);
+    fs.writeFileSync(taken, 'someone else\n');
+    appeared = true;
+    return false;
+  });
+  const n = store.create({ title: 'Plan', body: 'mine\n' });
+  assert.equal(fs.readFileSync(taken, 'utf8'), 'someone else\n', 'the file that appeared is untouched');
+  assert.equal(path.basename(n.filePath), 'Plan 2.md');
+  assert.equal(fs.readFileSync(n.filePath, 'utf8'), 'mine\n');
+  assert.equal(store.get(n.id).title, 'Plan');
+  t.mock.restoreAll();
+  t.mock.method(fs, 'existsSync', (p) => (path.basename(p).startsWith('Report') ? false : exists(p)));
+  fs.writeFileSync(path.join(dir, 'Report.md'), 'theirs\n');
+  const count = store.notes.length;
+  assert.throws(() => store.create({ title: 'Report', body: 'mine\n' }), (err) => err.code === 'EEXIST');
+  assert.equal(fs.readFileSync(path.join(dir, 'Report.md'), 'utf8'), 'theirs\n', 'a name that stays taken is never written over');
+  assert.equal(store.notes.length, count);
+});

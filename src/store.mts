@@ -37,6 +37,7 @@ const SCAN_YIELD_EVERY = 256;
 const SCAN_READERS = 16;
 const SCAN_TARGETED_MAX = 1000;
 const BUSY_CODES = ['EPERM', 'EBUSY', 'EACCES'];
+const NEW_FILE_TRIES = 100;
 
 type Change = { notes?: Note[]; dropped?: string[]; folders?: boolean; vaults?: boolean; settings?: boolean };
 type MoveReport = { notesDir: string; notes: number; folders: number; links: number; renamed: { kind: 'note' | 'folder'; from: string; to: string }[] };
@@ -341,10 +342,17 @@ class FileSteps {
   }
 
   createFile(dir: string, base: string, ext: string, text: string) {
-    const file = path.join(dir, uniqueName(dir, base, ext));
-    writeFileAtomic(file, text);
-    this.done.push({ kind: 'created', file });
-    return file;
+    for (let tries = 1; ; tries++) {
+      const file = path.join(dir, uniqueName(dir, base, ext));
+      let fd: number;
+      try { fd = fs.openSync(file, 'wx'); } catch (err) {
+        if (err.code === 'EEXIST' && tries < NEW_FILE_TRIES) continue;
+        throw err;
+      }
+      this.done.push({ kind: 'created', file });
+      try { fs.writeFileSync(fd, text, 'utf8'); } finally { fs.closeSync(fd); }
+      return file;
+    }
   }
 
   move(from: string, to: string) {
