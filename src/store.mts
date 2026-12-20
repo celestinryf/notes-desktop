@@ -701,6 +701,7 @@ class Store {
   journalKeptAs: string | null;
   journalId: string | null;
   journalReady: boolean;
+  journalTorn: boolean;
   journalBytes: number;
   journalRecords: number;
   baseBytes: number;
@@ -737,6 +738,7 @@ class Store {
     this.onIndexChange = null;
     this.journalId = null;
     this.journalReady = false;
+    this.journalTorn = false;
     this.journalBytes = 0;
     this.journalRecords = 0;
     this.baseBytes = 0;
@@ -760,6 +762,7 @@ class Store {
     this.loadError = null;
     this.journalId = null;
     this.journalReady = false;
+    this.journalTorn = false;
     this.journalBytes = 0;
     this.journalRecords = 0;
     this.baseBytes = 0;
@@ -1142,6 +1145,7 @@ class Store {
     this.lastCompactedAt = this.now();
     this._maybeBackup();
     this.journalRecords = 0;
+    this.journalTorn = false;
     this.journalReady = stamp !== null && this._startJournal(journalId, stamp);
     this._removeSetAsideCopies(SET_ASIDE_KEPT);
   }
@@ -1169,11 +1173,20 @@ class Store {
   _append(records: string, bytes: number) {
     const before = this.journalBytes;
     try { appendOnce(this.journalFile, records); } catch (err) {
-      try { fs.truncateSync(this.journalFile, before); } catch (_) { this.journalReady = false; }
+      try { fs.truncateSync(this.journalFile, before); } catch (_) {
+        this.journalReady = false;
+        this.journalTorn = true;
+        this.journalBytes = stampOf(this.journalFile)?.size ?? before;
+      }
       throw err;
     }
     this.journalBytes = before + bytes;
     this.journalRecords++;
+  }
+
+  _foldTornRecord() {
+    if (!this.journalTorn) return;
+    try { this.save(); } catch (_) {  }
   }
 
   _records(change: Change, budget: number): { text: string; bytes: number } | null {
@@ -1434,6 +1447,7 @@ class Store {
         if (fileMoved) Object.assign(keep, { filePath: note.filePath, title: note.title, folderId: note.folderId, vaultId: note.vaultId, fileKind: note.fileKind, fileMtime: note.fileMtime, body: note.body, tags: note.tags, lock: note.lock });
         Object.assign(note, before, keep);
         if (plainBefore !== undefined && !fileWritten) this.plain.set(id, plainBefore);
+        this._foldTornRecord();
         throw err;
       }
       this._contentChanged();
@@ -1913,6 +1927,7 @@ class Store {
       if (folders) { this.folders = folders.map(([f]) => f); for (const [f, copy] of folders) restoreFields(f, copy); }
       if (vaults) { this.vaults = vaults.map(([v]) => v); for (const [v, copy] of vaults) restoreFields(v, copy); }
       if (settings) this.settings = settings;
+      this._foldTornRecord();
       throw err;
     }
     if (!change || touchesContent(change)) this._contentChanged();
@@ -2861,7 +2876,7 @@ class Store {
   setSettings(patch?: SettingsPatch) {
     const previous = this.settings;
     this.settings = sanitizeSettings(Object.assign({}, this.settings, patch || {}));
-    try { this.save({ settings: true }); } catch (err) { this.settings = previous; throw err; }
+    try { this.save({ settings: true }); } catch (err) { this.settings = previous; this._foldTornRecord(); throw err; }
     return this.getSettings();
   }
 

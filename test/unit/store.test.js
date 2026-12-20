@@ -682,6 +682,28 @@ test('a busy journal write is not retried, so half a record is never written twi
   assert.deepEqual(titlesOf(new Store(store.dir).load()), ['second', 'first']);
 });
 
+test('a record that landed before its append failed and could not be cut off is folded away at once, so a restart never brings it back', () => {
+  const ghosts = {
+    create: { change: (s) => s.create({ title: 'ghost' }), mark: 'ghost' },
+    update: { change: (s) => s.update(s.notes[0].id, { body: 'ghost' }), mark: 'ghost' },
+    settings: { change: (s) => s.setSettings({ theme: 'dark' }), mark: '"theme":"dark"' },
+  };
+  const shown = (s) => ({ titles: titlesOf(s), body: s.notes[0].body, theme: s.getSettings().theme });
+  for (const [kind, ghost] of Object.entries(ghosts)) {
+    const { store } = makeStore();
+    store.create({ title: 'first' });
+    const before = shown(store);
+    const faults = journalFaults(store.dir, { append: () => ({ lands: 'whole', code: 'EPERM' }), truncate: true });
+    try { assert.throws(() => ghost.change(store), (err) => err.code === 'EPERM', kind); } finally { faults.restore(); }
+    assert.deepEqual(shown(store), before, kind + ': rolled back in memory');
+    assert.ok(!fs.readFileSync(store.journalFile, 'utf8').includes(ghost.mark), kind + ': the landed record is gone from the journal');
+    assert.deepEqual(filesStarting(store.dir, 'notes.journal.stale-'), [], kind + ': a record Notes wrote itself is not kept as if another instance had grown the journal');
+    assert.deepEqual(shown(new Store(store.dir).load()), before, kind + ': the change the user was told failed never comes back');
+    store.create({ title: 'second' });
+    assert.equal(store.journalRecords, 1, kind + ': appending works again after the full save');
+  }
+});
+
 test('a damaged copy never overwrites an earlier damaged copy with the same time', () => {
   const dir = tmpDir();
   const at = Date.UTC(2026, 11, 15);
