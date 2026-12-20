@@ -5,7 +5,7 @@ import type { GitRun } from './git-run.mts';
 import type { Store } from './store.mts';
 import { DEFAULT_TIMING } from './version-timing.mts';
 
-type VaultTimers = { rescan?: NodeJS.Timeout, commit?: NodeJS.Timeout, pull?: NodeJS.Timeout };
+type VaultTimers = { rescan?: NodeJS.Timeout, commit?: NodeJS.Timeout, pull?: NodeJS.Timeout, rewatch?: NodeJS.Timeout };
 
 const git = (args: string[], cwd: string, timeoutMs?: number): Promise<GitRun> => run(args, cwd, timeoutMs || 60000);
 
@@ -88,7 +88,7 @@ class VaultManager {
   }
 
   closeAll() {
-    for (const id of Array.from(this.watchers.keys())) this.close(id);
+    for (const id of new Set([...this.watchers.keys(), ...this.timers.keys()])) this.close(id);
   }
 
   watch(id: string) {
@@ -102,7 +102,14 @@ class VaultManager {
         this.scheduleRescan(id);
         if (v.autoSync) this.scheduleCommit(id);
       });
-      w.on('error', () => { this.watchers.delete(id); });
+      w.on('error', () => {
+        if (this.watchers.get(id) !== w) return;
+        try { w.close(); } catch (_) {  }
+        this.watchers.delete(id);
+        const t = this._timers(id);
+        clearTimeout(t.rewatch);
+        t.rewatch = setTimeout(() => { this.watch(id); this.diskChanged(id, null); this.scheduleRescan(id); }, this.rescanDebounceMs);
+      });
       this.watchers.set(id, w);
     } catch (err) {
       this._set(id, { lastError: 'watch: ' + err.message });
