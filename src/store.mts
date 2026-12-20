@@ -287,7 +287,7 @@ function removeIfPresent(file: string) {
 
 function setAsideTime(suffix: string) {
   const m = /^(\d+)(?:-\d+)?$/.exec(suffix);
-  return m ? Number(m[1]) : 0;
+  return m ? Number(m[1]) : null;
 }
 
 function moveAside(from: string, to: string) {
@@ -1163,7 +1163,10 @@ class Store {
     try { names = fs.readdirSync(this.dir); } catch (_) { return; }
     const now = this.now();
     for (const prefix of [path.basename(this.journalFile) + STALE_JOURNAL_INFIX, path.basename(this.file) + OUTSIDE_COPY_INFIX]) {
-      const copies = names.filter((f) => f.startsWith(prefix) && path.join(this.dir, f) !== this.journalKeptAs).map((name) => ({ name, at: setAsideTime(name.slice(prefix.length)) })).sort((a, b) => b.at - a.at);
+      const copies = names.filter((f) => f.startsWith(prefix) && path.join(this.dir, f) !== this.journalKeptAs).flatMap((name) => {
+        const at = setAsideTime(name.slice(prefix.length));
+        return at === null ? [] : [{ name, at }];
+      }).sort((a, b) => b.at - a.at);
       copies.forEach((c, i) => {
         if (i < keep && now - c.at <= SET_ASIDE_MAX_AGE_MS) return;
         try { fs.unlinkSync(path.join(this.dir, c.name)); } catch (_) {  }

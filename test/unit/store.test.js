@@ -608,6 +608,7 @@ test('set-aside copies with a -n suffix are dated by their stamp, not deleted as
 const refusal = (code) => Object.assign(new Error(code + ': refused by the test'), { code });
 const titlesOf = (s) => s.notes.map((n) => n.title);
 const filesStarting = (dir, prefix) => fs.readdirSync(dir).filter((f) => f.startsWith(prefix)).sort();
+const setAsideCopies = (dir) => fs.readdirSync(dir).filter((f) => f.includes('.stale-') || f.includes('.outside-')).sort();
 
 function journalFaults(dir, faults) {
   const journal = path.join(dir, 'notes.journal');
@@ -737,6 +738,17 @@ test('a landed record that neither a cut nor a full save could remove makes ever
       assert.deepEqual(titlesOf(new Store(store.dir).load()), ['first']);
     }
   }
+});
+
+test('pruning removes only copies named the way Notes names them, so a copy someone renamed to keep stays', () => {
+  const at = Date.UTC(2026, 11, 15);
+  const store = new Store(tmpDir(), { now: () => at }).load();
+  const theirs = ['notes.journal.stale-before-merge', 'notes.json.outside-mine', 'notes.journal.stale-' + at + '-copy', 'notes.json.outside-'];
+  for (const name of theirs.concat(['notes.journal.stale-1', 'notes.json.outside-2-1'])) fs.writeFileSync(path.join(store.dir, name), 'x');
+  store.create({ title: 'a full save prunes' });
+  assert.deepEqual(setAsideCopies(store.dir), theirs.slice().sort(), 'old copies Notes named go, renamed ones stay');
+  store._removeSetAsideCopies(0);
+  assert.deepEqual(setAsideCopies(store.dir), theirs.slice().sort(), 'the purge that locking a note runs leaves them too');
 });
 
 test('a damaged copy never overwrites an earlier damaged copy with the same time', () => {
