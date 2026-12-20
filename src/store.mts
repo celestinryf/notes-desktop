@@ -37,6 +37,7 @@ const SCAN_YIELD_EVERY = 256;
 const SCAN_READERS = 16;
 const SCAN_TARGETED_MAX = 1000;
 const BUSY_CODES = ['EPERM', 'EBUSY', 'EACCES'];
+const NEW_FILE_TRIES = 100;
 
 type Change = { notes?: Note[]; dropped?: string[]; folders?: boolean; vaults?: boolean; settings?: boolean };
 type MoveReport = { notesDir: string; notes: number; folders: number; links: number; renamed: { kind: 'note' | 'folder'; from: string; to: string }[] };
@@ -283,6 +284,125 @@ function parseLibrary(text: string): { library: Record<string, unknown>; error: 
 
 function removeIfPresent(file: string) {
   try { fs.rmSync(file, { force: true }); return true; } catch (_) { return false; }
+}
+
+type FileUndo =
+  | { kind: 'moved'; from: string; to: string }
+  | { kind: 'created'; file: string }
+  | { kind: 'made-dir'; dir: string }
+  | { kind: 'removed-dir'; dir: string }
+  | { kind: 'rewrote'; file: string; before: Buffer | null };
+
+function sameEntry(a: string, b: string) {
+  try {
+    const x = fs.statSync(a, { bigint: true });
+    const y = fs.statSync(b, { bigint: true });
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch (_) { return false; }
+}
+
+function renamedName(from: string, current: string, base: string, ext: string) {
+  const dir = path.dirname(from);
+  const target = path.join(dir, base + ext);
+  const inPlace = base.toLowerCase() === current.toLowerCase() && (!fs.existsSync(target) || sameEntry(from, target));
+  return inPlace ? base + ext : uniqueName(dir, base, ext);
+}
+
+function bytesBefore(file: string): Buffer | null {
+  try { return fs.readFileSync(file); } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function putBack(file: string, before: Buffer | null) {
+  if (before) fs.writeFileSync(file, before);
+  else fs.rmSync(file);
+}
+
+function undoStep(step: FileUndo) {
+  try {
+    if (step.kind === 'moved') {
+      if (fs.existsSync(step.from) && !sameEntry(step.from, step.to)) return false;
+      moveFileSync(step.to, step.from);
+    } else if (step.kind === 'created') fs.rmSync(step.file);
+    else if (step.kind === 'made-dir') fs.rmdirSync(step.dir);
+    else if (step.kind === 'removed-dir') fs.mkdirSync(step.dir);
+    else putBack(step.file, step.before);
+    return true;
+  } catch (_) { return false; }
+}
+
+class FileSteps {
+  done: FileUndo[];
+  removeAfter: string[];
+  constructor() {
+    this.done = [];
+    this.removeAfter = [];
+  }
+
+  makeDir(dir: string) {
+    const missing: string[] = [];
+    for (let d = path.resolve(dir); !fs.existsSync(d) && path.dirname(d) !== d; d = path.dirname(d)) missing.push(d);
+    fs.mkdirSync(dir, { recursive: true });
+    for (const d of missing.reverse()) this.done.push({ kind: 'made-dir', dir: d });
+  }
+
+  createFile(dir: string, base: string, ext: string, text: string) {
+    for (let tries = 1; ; tries++) {
+      const file = path.join(dir, uniqueName(dir, base, ext));
+      let fd: number;
+      try { fd = fs.openSync(file, 'wx'); } catch (err) {
+        if (err.code === 'EEXIST' && tries < NEW_FILE_TRIES) continue;
+        throw err;
+      }
+      this.done.push({ kind: 'created', file });
+      try { fs.writeFileSync(fd, text, 'utf8'); } finally { fs.closeSync(fd); }
+      return file;
+    }
+  }
+
+  move(from: string, to: string) {
+    moveFileSync(from, to);
+    this.done.push({ kind: 'moved', from, to });
+  }
+
+  writeText(file: string, body: string) {
+    this.done.push({ kind: 'rewrote', file, before: bytesBefore(file) });
+    return F.writeTextInPlace(file, body);
+  }
+
+  replaceFile(file: string, text: string) {
+    const before = bytesBefore(file);
+    writeFileAtomic(file, text);
+    this.done.push({ kind: 'rewrote', file, before });
+    return F.mtimeOf(file);
+  }
+
+  removeDir(dir: string) {
+    try { fs.rmdirSync(dir); } catch (_) { return; }
+    this.done.push({ kind: 'removed-dir', dir });
+  }
+
+  removeAfterCommit(file: string) {
+    const dir = path.dirname(file);
+    const aside = path.join(dir, uniqueName(dir, '.' + path.basename(file), '.notes-removed'));
+    this.move(file, aside);
+    this.removeAfter.push(aside);
+  }
+
+  undo() {
+    for (let step = this.done.pop(); step; step = this.done.pop()) {
+      if (!undoStep(step)) { this.finish(); return false; }
+    }
+    this.finish();
+    return true;
+  }
+
+  finish() {
+    this.done = [];
+    for (const file of this.removeAfter.splice(0)) { try { retryWhileBusy(() => fs.rmSync(file, { force: true })); } catch (_) {  } }
+  }
 }
 
 function setAsideTime(suffix: string) {
@@ -671,10 +791,6 @@ function withTags(body: string, tags: readonly string[]) {
   return FM.setNoteTags(body, H.parseTags(FM.noteTags(body).concat(tags)));
 }
 
-function vaultFileText(body: string, tags: readonly string[], filePath: string) {
-  return FM.isMarkdownPath(filePath) ? withTags(body, tags) : body;
-}
-
 class Store {
   dir: string;
   file: string;
@@ -713,6 +829,7 @@ class Store {
   unreadable: DiskStamp | null;
   unannounced: OutsideEdit[];
   onOutsideEdit: ((edit: OutsideEdit) => void) | null;
+  fileSteps: FileSteps | null;
   constructor(dir: string, opts?: { now?: () => number }) {
     opts = opts || {};
     this.dir = dir;
@@ -750,6 +867,7 @@ class Store {
     this.unreadable = null;
     this.unannounced = [];
     this.onOutsideEdit = null;
+    this.fileSteps = null;
   }
 
   load() {
@@ -1346,7 +1464,6 @@ class Store {
     patch = patch || {};
     const before = Object.assign({}, note, { tags: note.tags.slice() });
     let changed = false;
-    let fileWritten = false;
     let plainBefore: string | undefined;
     if (note.lock && typeof patch.body === 'string') {
       if (!this.plain.has(id) && patch.body !== '') throw Object.assign(new Error('This note is locked. Unlock it first.'), { code: 'ELOCKED' });
@@ -1358,7 +1475,6 @@ class Store {
       }
       patch = Object.assign({}, patch); delete patch.body;
     }
-    let fileMoved = false;
     const homeFile = isFileNote(note) && note.fileKind === 'text' && this.isHome(note.vaultId);
     if (patch.folderId !== undefined && note.vaultId && note.filePath && !patch.folderId && (note.folderId || null) !== null && !homeFile) throw Object.assign(new Error('A vault note can only move within its vault.'), { code: 'EVAULT' });
     if (patch.folderId && note.filePath && !note.vaultId) {
@@ -1372,92 +1488,78 @@ class Store {
       if (wanted.join(',') !== note.tags.join(',')) next.body = FM.setNoteTags(typeof patch.body === 'string' ? patch.body : note.body, wanted);
       patch = next;
     }
-    if (typeof patch.body === 'string' && patch.body !== note.body && note.filePath) {
-      if (note.fileKind !== 'text') throw Object.assign(new Error('This file type is read-only here.'), { code: 'EREADONLY' });
-      if (!patch.force && note.fileMtime !== null) {
-        const diskM = F.mtimeOf(note.filePath);
-        if (diskM !== null && diskM !== note.fileMtime) {
-          let onDisk = null;
-          try { onDisk = F.readText(note.filePath).body; } catch (_) {  }
-          if (onDisk !== note.body && onDisk !== patch.body) throw Object.assign(new Error('This file changed on disk since it was opened.'), { code: 'ECONFLICT' });
-        }
-      }
-      note.fileMtime = F.writeTextInPlace(note.filePath, patch.body);
-      fileWritten = true;
-    }
-    if (typeof patch.title === 'string' && patch.title !== note.title && !homeFile) {
-      if (note.vaultId && isFileNote(note) && note.fileKind === 'text') {
-        try { note.title = this._renameVaultFile(note, patch.title); fileMoved = true; }
-        catch (err) { if (typeof patch.body === 'string' && fileWritten) { note.body = patch.body; syncFileTags(note); } throw err; }
-      } else note.title = patch.title;
-      changed = true;
-    }
-    if (typeof patch.body === 'string' && patch.body !== note.body) { note.body = patch.body; changed = true; }
-    if (syncFileTags(note)) changed = true;
-    if (homeFile && isFileNote(note)) {
-      const pathBefore = note.filePath;
-      let title: string;
-      try { title = this._homeRename(note, typeof patch.title === 'string' ? patch.title : note.title, note.lock ? null : note.body); }
-      catch (err) { if (fileWritten && typeof patch.body === 'string') { note.body = patch.body; syncFileTags(note); } throw err; }
-      if (note.filePath !== pathBefore) fileMoved = true;
-      if (title !== note.title) { note.title = title; changed = true; }
-    }
-    if (patch.folderId !== undefined && note.vaultId && isFileNote(note)) {
-      const fid = patch.folderId || null;
-      if (fid !== (note.folderId || null)) {
-        if (!fid && !homeFile) throw Object.assign(new Error('A vault note can only move within its vault.'), { code: 'EVAULT' });
-        note.filePath = this._moveVaultFile(note, fid);
-        note.folderId = fid; changed = true; fileMoved = true;
-      }
-      delete patch.folderId;
-    } else if (patch.folderId && !note.filePath) {
-      const target = this.getFolder(patch.folderId);
-      if (target && target.vaultId && target.dirPath) {
-        this._adopt(note, target);
-        changed = true; fileMoved = true;
-        delete patch.folderId;
-      }
-    }
-    if (patch.tags !== undefined && !tagsInFile(note)) {
-      const tags = H.parseTags(patch.tags);
-      if (tags.join(',') !== note.tags.join(',')) { note.tags = tags; changed = true; }
-    }
-    if (typeof patch.pinned === 'boolean' && patch.pinned !== note.pinned) { note.pinned = patch.pinned; changed = true; }
-    if (patch.remindAt !== undefined) {
-      const at = isFiniteNumber(patch.remindAt) ? Math.round(patch.remindAt) : null;
-      if (at !== note.remindAt) { note.remindAt = at; note.remindedAt = null; changed = true; }
-    }
-    if (patch.folderId !== undefined) {
-      const fid = patch.folderId && this.getFolder(patch.folderId) ? patch.folderId : null;
-      if (fid !== (note.folderId || null)) { note.folderId = fid; changed = true; }
-    }
-    if (changed && note.lock && isFileNote(note) && isLockPath(note.filePath)) {
-      try { writeFileAtomic(note.filePath, lockFileText(note.lock, note.tags)); }
-      catch (err) {
-        Object.assign(note, before, fileMoved ? { filePath: note.filePath, title: note.title, folderId: note.folderId, vaultId: note.vaultId } : {});
-        if (plainBefore !== undefined) this.plain.set(id, plainBefore);
-        throw err;
-      }
-      note.fileMtime = F.mtimeOf(note.filePath);
-      fileWritten = true;
-    }
-    if (changed) {
-      note.updatedAt = this.now();
+    return this._withFiles((files) => {
+      let linkedWritten = false;
       try {
+        if (typeof patch.body === 'string' && patch.body !== note.body && note.filePath) {
+          if (note.fileKind !== 'text') throw Object.assign(new Error('This file type is read-only here.'), { code: 'EREADONLY' });
+          if (!patch.force && note.fileMtime !== null) {
+            const diskM = F.mtimeOf(note.filePath);
+            if (diskM !== null && diskM !== note.fileMtime) {
+              let onDisk = null;
+              try { onDisk = F.readText(note.filePath).body; } catch (_) {  }
+              if (onDisk !== note.body && onDisk !== patch.body) throw Object.assign(new Error('This file changed on disk since it was opened.'), { code: 'ECONFLICT' });
+            }
+          }
+          if (note.vaultId) note.fileMtime = files.writeText(note.filePath, patch.body);
+          else { note.fileMtime = F.writeTextInPlace(note.filePath, patch.body); linkedWritten = true; }
+        }
+        if (typeof patch.title === 'string' && patch.title !== note.title && !homeFile) {
+          if (note.vaultId && isFileNote(note) && note.fileKind === 'text') note.title = this._renameVaultFile(files, note, patch.title);
+          else note.title = patch.title;
+          changed = true;
+        }
+        if (typeof patch.body === 'string' && patch.body !== note.body) { note.body = patch.body; changed = true; }
+        if (syncFileTags(note)) changed = true;
+        if (homeFile && isFileNote(note)) {
+          const title = this._homeRename(files, note, typeof patch.title === 'string' ? patch.title : note.title, note.lock ? null : note.body);
+          if (title !== note.title) { note.title = title; changed = true; }
+        }
+        if (patch.folderId !== undefined && note.vaultId && isFileNote(note)) {
+          const fid = patch.folderId || null;
+          if (fid !== (note.folderId || null)) {
+            if (!fid && !homeFile) throw Object.assign(new Error('A vault note can only move within its vault.'), { code: 'EVAULT' });
+            note.filePath = this._moveVaultFile(files, note, fid);
+            note.folderId = fid; changed = true;
+          }
+          delete patch.folderId;
+        } else if (patch.folderId && !note.filePath) {
+          const target = this.getFolder(patch.folderId);
+          if (target && target.vaultId && target.dirPath) {
+            this._adopt(files, note, target);
+            changed = true;
+            delete patch.folderId;
+          }
+        }
+        if (patch.tags !== undefined && !tagsInFile(note)) {
+          const tags = H.parseTags(patch.tags);
+          if (tags.join(',') !== note.tags.join(',')) { note.tags = tags; changed = true; }
+        }
+        if (typeof patch.pinned === 'boolean' && patch.pinned !== note.pinned) { note.pinned = patch.pinned; changed = true; }
+        if (patch.remindAt !== undefined) {
+          const at = isFiniteNumber(patch.remindAt) ? Math.round(patch.remindAt) : null;
+          if (at !== note.remindAt) { note.remindAt = at; note.remindedAt = null; changed = true; }
+        }
+        if (patch.folderId !== undefined) {
+          const fid = patch.folderId && this.getFolder(patch.folderId) ? patch.folderId : null;
+          if (fid !== (note.folderId || null)) { note.folderId = fid; changed = true; }
+        }
+        if (changed && note.lock && isFileNote(note) && isLockPath(note.filePath)) note.fileMtime = files.replaceFile(note.filePath, lockFileText(note.lock, note.tags));
+        if (!changed && note.filePath === before.filePath) return note;
+        note.updatedAt = this.now();
         this.save({ notes: [note] });
       } catch (err) {
-        const keep = {};
-        if (fileWritten) Object.assign(keep, { body: note.body, tags: note.tags, fileMtime: note.fileMtime, lock: note.lock });
-        if (fileMoved) Object.assign(keep, { filePath: note.filePath, title: note.title, folderId: note.folderId, vaultId: note.vaultId, fileKind: note.fileKind, fileMtime: note.fileMtime, body: note.body, tags: note.tags, lock: note.lock });
-        Object.assign(note, before, keep);
-        if (plainBefore !== undefined && !fileWritten) this.plain.set(id, plainBefore);
-        this._foldTornRecord();
+        if (this._undoFiles()) {
+          Object.assign(note, before, linkedWritten ? { body: note.body, tags: note.tags, fileMtime: note.fileMtime } : {});
+          if (plainBefore !== undefined) this.plain.set(id, plainBefore);
+          this._foldTornRecord();
+        }
         throw err;
       }
       this._contentChanged();
       this._indexChanged({ notes: [note], dropped: [] });
-    }
-    return note;
+      return note;
+    });
   }
 
   publicNote(n: Note | PublicNote): PublicNote;
@@ -1479,22 +1581,16 @@ class Store {
     if (note.lock) throw Object.assign(new Error('This note is already locked.'), { code: 'ELOCKED' });
     const body = note.body;
     const { blob, key } = L.lock(body, password);
-    const plainPath = note.filePath;
-    const sealedPath = homeText && plainPath ? this._homeFile(path.dirname(plainPath), note.title, '', '.' + LOCK_EXT) : null;
-    if (sealedPath && plainPath) {
-      writeFileAtomic(sealedPath, lockFileText(blob, note.tags));
-      try { retryWhileBusy(() => fs.rmSync(plainPath)); } catch (err) { try { fs.rmSync(sealedPath); } catch (_) {  } throw err; }
-    }
-    try {
+    const plainPath = homeText ? note.filePath : null;
+    this._withFiles((files) => {
+      const sealedPath = plainPath ? this._homeFile(files, path.dirname(plainPath), note.title, '', '.' + LOCK_EXT, lockFileText(blob, note.tags)) : null;
+      if (plainPath) files.removeAfterCommit(plainPath);
       this._commit(() => {
         note.lock = blob; note.body = ''; note.sticky = null; note.updatedAt = this.now();
         if (sealedPath) { note.filePath = sealedPath; note.fileMtime = F.mtimeOf(sealedPath); }
         return note;
       }, undefined, { notes: [note], dropped: [], purge: true });
-    } catch (err) {
-      if (sealedPath && plainPath) { try { writeFileAtomic(plainPath, body); fs.rmSync(sealedPath); } catch (_) {  } }
-      throw err;
-    }
+    });
     this._removeSetAsideCopies(0);
     this.plain.set(id, body);
     this.keys.set(id, key);
@@ -1533,22 +1629,15 @@ class Store {
     if (!r) throw Object.assign(new Error('Wrong password.'), { code: 'EPASS' });
     const sealedPath = isFileNote(note) && isLockPath(note.filePath) ? note.filePath : null;
     const text = sealedPath ? FM.setNoteTags(r.body, note.tags) : r.body;
-    const plainPath = sealedPath ? this._homeFile(path.dirname(sealedPath), note.title, r.body, '.md') : null;
-    const sealed = note.lock;
-    if (plainPath && sealedPath) {
-      writeFileAtomic(plainPath, text);
-      try { retryWhileBusy(() => fs.rmSync(sealedPath)); } catch (err) { try { fs.rmSync(plainPath); } catch (_) {  } throw err; }
-    }
-    try {
+    this._withFiles((files) => {
+      const plainPath = sealedPath ? this._homeFile(files, path.dirname(sealedPath), note.title, r.body, '.md', text) : null;
+      if (sealedPath) files.removeAfterCommit(sealedPath);
       this._commit(() => {
         note.lock = null; note.body = text; note.updatedAt = this.now();
         if (plainPath) { note.filePath = plainPath; note.fileMtime = F.mtimeOf(plainPath); syncFileTags(note); }
         return note;
       }, undefined, { notes: [note], dropped: [] });
-    } catch (err) {
-      if (plainPath && sealedPath) { try { writeFileAtomic(sealedPath, lockFileText(sealed, note.tags)); fs.rmSync(plainPath); } catch (_) {  } }
-      throw err;
-    }
+    });
     this.relock(id);
     return this.publicNote(note);
   }
@@ -1713,57 +1802,41 @@ class Store {
     const pages = plan.pages.map((p) => noteFrom({ id: crypto.randomUUID(), title: p.title, body: p.body, tags: note.tags.slice(), folderId: folder.id, pinned: false, keepOutOfHistory: note.keepOutOfHistory, createdAt: now, updatedAt: now, trashedAt: null }, now));
     folder.pageOrder = pages.map((p) => p.id);
     const originalTrashed = !opts.keepOriginal;
-    const files = homeText && isFileNote(note) ? this._writeBookFiles(note, folder, pages, parent, originalTrashed) : null;
-    try {
+    return this._withFiles((files) => {
+      const trashed = homeText && isFileNote(note) ? this._writeBookFiles(files, note, folder, pages, parent, originalTrashed) : null;
       return this._change({ notes: pages.concat([note]), folders: true }, () => {
         this.folders.push(folder);
         this.notes.unshift(...pages);
         if (originalTrashed) {
           note.trashedAt = now; note.sticky = null;
-          if (files && files.trashed) { note.trashedFrom = files.trashed.from; note.filePath = files.trashed.to; }
+          if (trashed) { note.trashedFrom = trashed.from; note.filePath = trashed.to; }
         }
         return { folder, pageIds: folder.pageOrder.slice(), originalTrashed };
       });
-    } catch (err) {
-      if (files) files.undo();
-      throw err;
-    }
+    });
   }
 
-  _writeBookFiles(note: FileNote, folder: Folder, pages: Note[], parent: Folder | null, trashOriginal: boolean) {
+  _writeBookFiles(files: FileSteps, note: FileNote, folder: Folder, pages: Note[], parent: Folder | null, trashOriginal: boolean) {
     const parentDir = parent && parent.dirPath && this.isHome(parent.vaultId) ? parent.dirPath : this._homeDir(null);
     assertVaultDirName(folder.name);
     const dirName = uniqueName(parentDir, H.safeFilename(folder.name), '');
     const dir = path.join(parentDir, dirName);
-    fs.mkdirSync(dir, { recursive: true });
-    const written: string[] = [];
+    files.makeDir(dir);
+    for (const p of pages) {
+      const text = withTags(p.body, note.tags);
+      const full = this._homeFile(files, dir, p.title, p.body, '.md', text);
+      Object.assign(p, { body: text, filePath: full, fileKind: 'text', fileMtime: F.mtimeOf(full), vaultId: note.vaultId, title: p.title.trim() ? p.title : '' });
+      syncFileTags(p);
+    }
     let trashed: { from: string; to: string } | null = null;
-    const undo = () => {
-      for (const p of written) { try { fs.rmSync(p); } catch (_) {  } }
-      try { fs.rmdirSync(dir); } catch (_) {  }
-      if (trashed) { try { moveFileSync(trashed.to, trashed.from); } catch (_) {  } }
-    };
-    try {
-      for (const p of pages) {
-        const full = this._homeFile(dir, p.title, p.body, '.md');
-        const text = withTags(p.body, note.tags);
-        writeFileAtomic(full, text);
-        written.push(full);
-        Object.assign(p, { body: text, filePath: full, fileKind: 'text', fileMtime: F.mtimeOf(full), vaultId: note.vaultId, title: p.title.trim() ? p.title : '' });
-        syncFileTags(p);
-      }
-      if (trashOriginal && note.vaultId) {
-        const bin = this._vaultTrashDir(note.vaultId);
-        const to = path.join(bin, uniqueName(bin, stem(path.basename(note.filePath)), path.extname(note.filePath) || '.md'));
-        moveFileSync(note.filePath, to);
-        trashed = { from: note.filePath, to };
-      }
-    } catch (err) {
-      undo();
-      throw err;
+    if (trashOriginal && note.vaultId) {
+      const bin = this._vaultTrashDir(files, note.vaultId);
+      const to = path.join(bin, uniqueName(bin, stem(path.basename(note.filePath)), path.extname(note.filePath) || '.md'));
+      files.move(note.filePath, to);
+      trashed = { from: note.filePath, to };
     }
     Object.assign(folder, { name: dirName, vaultId: note.vaultId, dirPath: dir });
-    return { trashed, undo };
+    return trashed;
   }
 
   undoSplit(folderId: string, pageIds: string[], originalId: string | null) {
@@ -1906,11 +1979,11 @@ class Store {
     return found || this.createFolder({ name, parentId: parentId || null });
   }
 
-  _commit<T>(mutate: () => T, change?: Change, indexed?: IndexUpdate): T {
+  _commit<T>(mutate: (remember: (n: Note) => void) => T, change?: Change, indexed?: IndexUpdate): T {
     return this._guarded({ notes: this.notes, folders: true, vaults: true, settings: true }, mutate, change, indexed);
   }
 
-  _change<T>(change: Change, mutate: () => T): T {
+  _change<T>(change: Change, mutate: (remember: (n: Note) => void) => T): T {
     return this._guarded({ notes: change.notes || [], folders: !!change.folders, vaults: !!change.vaults, settings: !!change.settings }, mutate, change);
   }
 
@@ -1926,6 +1999,7 @@ class Store {
       result = mutate(remember);
       this.save(change);
     } catch (err) {
+      if (!this._undoFiles()) throw err;
       this.notes = notes;
       for (const [n, copy] of noteCopies) restoreFields(n, copy);
       if (folders) { this.folders = folders.map(([f]) => f); for (const [f, copy] of folders) restoreFields(f, copy); }
@@ -1934,9 +2008,32 @@ class Store {
       this._foldTornRecord();
       throw err;
     }
+    if (this.fileSteps) this.fileSteps.finish();
     if (!change || touchesContent(change)) this._contentChanged();
     this._indexChanged(indexed !== undefined ? indexed : change ? { notes: change.notes || [], dropped: change.dropped || [] } : null);
     return result;
+  }
+
+  _withFiles<T>(run: (files: FileSteps) => T): T {
+    const outer = this.fileSteps;
+    const files = new FileSteps();
+    this.fileSteps = files;
+    try {
+      const result = run(files);
+      files.finish();
+      return result;
+    } catch (err) {
+      files.undo();
+      throw err;
+    } finally {
+      this.fileSteps = outer;
+    }
+  }
+
+  _undoFiles() {
+    if (!this.fileSteps || this.fileSteps.undo()) return true;
+    this.journalReady = false;
+    return false;
   }
 
   _contentChanged() {
@@ -2261,15 +2358,14 @@ class Store {
     if (!folder || !folder.vaultId || !folder.dirPath) throw new Error('Not a vault folder');
     data = data || {};
     if (this.isHome(folder.vaultId)) return this._createHomeNote(data, folder);
-    fs.mkdirSync(folder.dirPath, { recursive: true });
+    const dir = folder.dirPath;
     const base = H.safeFilename(String(data.title || '').trim() || 'Untitled');
-    const name = uniqueName(folder.dirPath, base, '.md');
-    const full = path.join(folder.dirPath, name);
-    const body = vaultFileText(String(data.body || ''), H.parseTags(data.tags || []), full);
-    fs.writeFileSync(full, body, 'utf8');
-    return this.create({
-      title: stem(name), body, tags: FM.noteTags(body), folderId: folder.id,
-      filePath: full, fileKind: 'text', fileMtime: F.mtimeOf(full), vaultId: folder.vaultId, pinned: !!data.pinned, keepOutOfHistory: data.keepOutOfHistory === true,
+    const body = withTags(String(data.body || ''), H.parseTags(data.tags || []));
+    const fields = { tags: FM.noteTags(body), folderId: folder.id, vaultId: folder.vaultId, pinned: !!data.pinned, keepOutOfHistory: data.keepOutOfHistory === true };
+    return this._withFiles((files) => {
+      files.makeDir(dir);
+      const full = files.createFile(dir, base, '.md', body);
+      return this.create(Object.assign({ title: stem(path.basename(full)), body, filePath: full, fileKind: 'text' as const, fileMtime: F.mtimeOf(full) }, fields));
     });
   }
 
@@ -2279,10 +2375,10 @@ class Store {
     return folder && folder.dirPath ? folder.dirPath : home.path;
   }
 
-  _homeFile(dir: string, title: string, body: string, ext: string) {
-    fs.mkdirSync(dir, { recursive: true });
+  _homeFile(files: FileSteps, dir: string, title: string, body: string, ext: string, text: string) {
+    files.makeDir(dir);
     const fallback = ext === '.' + LOCK_EXT ? LOCKED_NAME : H.deriveTitle({ title: '', body });
-    return path.join(dir, uniqueName(dir, H.safeFilename(title.trim() || fallback), ext));
+    return files.createFile(dir, H.safeFilename(title.trim() || fallback), ext, text);
   }
 
   _createHomeNote(data: NoteInput, folder: Folder | null): Note {
@@ -2292,18 +2388,15 @@ class Store {
     const title = String(data.title || '');
     const body = lock ? '' : String(data.body || '');
     const tags = H.parseTags(data.tags || []);
-    const full = this._homeFile(this._homeDir(folder), title, body, lock ? '.' + LOCK_EXT : '.md');
     const text = lock ? lockFileText(lock, tags) : withTags(body, tags);
-    writeFileAtomic(full, text);
-    try {
-      return this.create(Object.assign({}, data, {
+    const input = data;
+    return this._withFiles((files) => {
+      const full = this._homeFile(files, this._homeDir(folder), title, body, lock ? '.' + LOCK_EXT : '.md', text);
+      return this.create(Object.assign({}, input, {
         title: title.trim() ? title : '', body: lock ? '' : text, tags: lock ? tags : FM.noteTags(text), lock,
         folderId: folder ? folder.id : null, filePath: full, fileKind: 'text' as const, fileMtime: F.mtimeOf(full), vaultId: home.id,
       }));
-    } catch (err) {
-      try { fs.rmSync(full); } catch (_) {  }
-      throw err;
-    }
+    });
   }
 
   createWebLink(address: string, folderId?: string | null): Note {
@@ -2315,47 +2408,41 @@ class Store {
     if (!folder && !home) throw new Error('There is no notes folder.');
     const dir = folder && folder.dirPath ? folder.dirPath : this._homeDir(null);
     const vaultId = folder ? folder.vaultId : home ? home.id : null;
-    fs.mkdirSync(dir, { recursive: true });
-    const name = uniqueName(dir, H.safeFilename(H.webLinkName(url)), '.' + H.WEB_LINK_EXT);
-    const full = path.join(dir, name);
     const text = H.webLinkFileText(url);
-    writeFileAtomic(full, text);
-    try {
+    return this._withFiles((files) => {
+      files.makeDir(dir);
+      const full = files.createFile(dir, H.safeFilename(H.webLinkName(url)), '.' + H.WEB_LINK_EXT, text);
       return this.create({
-        title: stem(name), body: text, tags: [], folderId: folder ? folder.id : null,
+        title: stem(path.basename(full)), body: text, tags: [], folderId: folder ? folder.id : null,
         filePath: full, fileKind: 'text', fileMtime: F.mtimeOf(full), vaultId,
       });
-    } catch (err) {
-      try { fs.rmSync(full); } catch (_) {  }
-      throw err;
-    }
+    });
   }
 
-  _homeRename(note: FileNote, title: string, body: string | null) {
+  _homeRename(files: FileSteps, note: FileNote, title: string, body: string | null) {
     const explicit = title.trim();
     if (!explicit && body === null) return '';
     const wanted = H.safeFilename(explicit || H.deriveTitle({ title: '', body: body ?? '' }));
     const current = stem(path.basename(note.filePath));
     const wantedTaken = fs.existsSync(path.join(path.dirname(note.filePath), wanted + (path.extname(note.filePath) || '.md')));
     if (!numberedName(current, wanted) || (explicit && current !== wanted && !wantedTaken)) {
-      try { this._renameVaultFile(note, wanted); } catch (err) { if (explicit) throw err; }
+      try { this._renameVaultFile(files, note, wanted); } catch (err) { if (explicit) throw err; }
     }
     const named = stem(path.basename(note.filePath));
     return !explicit ? '' : numberedName(named, H.safeFilename(explicit)) ? title : named;
   }
 
-  _adopt(note: Note, target: Folder | null) {
+  _adopt(files: FileSteps, note: Note, target: Folder | null) {
     const home = target ? this.isHome(target.vaultId) : true;
     const vault = target && target.vaultId ? this.getVault(target.vaultId) : this.homeVault();
     if (!vault) throw new Error('There is no notes folder.');
     if (note.lock && !home) throw Object.assign(new Error('A locked note cannot move into a vault: it would be written to disk in clear. Remove the lock first.'), { code: 'ELOCKED' });
     const dir = target && target.dirPath ? target.dirPath : this._homeDir(null);
-    if (!home) fs.mkdirSync(dir, { recursive: true });
+    const text = note.lock ? lockFileText(note.lock, note.tags) : withTags(note.body, note.tags);
+    if (!home) files.makeDir(dir);
     const full = home
-      ? this._homeFile(dir, note.title, note.lock ? '' : note.body, note.lock ? '.' + LOCK_EXT : '.md')
-      : path.join(dir, uniqueName(dir, H.safeFilename(H.deriveTitle(note)), '.md'));
-    const text = note.lock ? lockFileText(note.lock, note.tags) : vaultFileText(note.body, note.tags, full);
-    writeFileAtomic(full, text);
+      ? this._homeFile(files, dir, note.title, note.lock ? '' : note.body, note.lock ? '.' + LOCK_EXT : '.md', text)
+      : files.createFile(dir, H.safeFilename(H.deriveTitle(note)), '.md', text);
     note.body = note.lock ? '' : text;
     note.filePath = full;
     note.fileKind = 'text';
@@ -2367,38 +2454,38 @@ class Store {
     return full;
   }
 
-  _renameVaultFile(note: FileNote, title: string) {
+  _renameVaultFile(files: FileSteps, note: FileNote, title: string) {
     const dir = path.dirname(note.filePath);
     const ext = path.extname(note.filePath) || '.md';
     const base = H.safeFilename(String(title || '').trim() || 'Untitled');
     if (base === stem(path.basename(note.filePath))) return note.title;
-    const name = base.toLowerCase() === stem(path.basename(note.filePath)).toLowerCase() ? base + ext : uniqueName(dir, base, ext);
+    const name = renamedName(note.filePath, stem(path.basename(note.filePath)), base, ext);
     const next = path.join(dir, name);
-    retryWhileBusy(() => fs.renameSync(note.filePath, next));
+    files.move(note.filePath, next);
     note.filePath = next;
     return stem(name);
   }
 
-  _vaultTrashDir(vaultId: string) {
+  _vaultTrashDir(files: FileSteps, vaultId: string) {
     const v = this.getVault(vaultId);
     if (!v) throw new Error('Vault not found');
     const dir = path.join(v.path, '.trash');
-    fs.mkdirSync(dir, { recursive: true });
+    files.makeDir(dir);
     return dir;
   }
 
-  _moveVaultFile(note: FileNote, targetFolderId: string | null) {
+  _moveVaultFile(files: FileSteps, note: FileNote, targetFolderId: string | null) {
     const target = targetFolderId ? this.getFolder(targetFolderId) : null;
     const fromHome = this.isHome(note.vaultId);
     const dir = target ? target.dirPath : fromHome ? this._homeDir(null) : null;
     const crossing = !!target && target.vaultId !== note.vaultId;
     if (!dir || (target && !target.vaultId) || (crossing && !fromHome)) throw Object.assign(new Error('A vault note can only move within its vault.'), { code: 'EVAULT' });
     if (crossing && note.lock) throw Object.assign(new Error('A locked note cannot move into a vault: it would be written to disk in clear. Remove the lock first.'), { code: 'ELOCKED' });
-    fs.mkdirSync(dir, { recursive: true });
+    files.makeDir(dir);
     const name = uniqueName(dir, stem(path.basename(note.filePath)), path.extname(note.filePath) || '.md');
     const next = path.join(dir, name);
     if (F.pathKey(next) === F.pathKey(note.filePath)) return note.filePath;
-    moveFileSync(note.filePath, next);
+    files.move(note.filePath, next);
     if (crossing && target) {
       note.vaultId = target.vaultId;
       note.title = stem(name);
@@ -2410,28 +2497,35 @@ class Store {
     const note = this.get(id);
     if (!note || note.trashedAt) return note;
     this.relock(id);
-    let moved: { from: string, to: string } | null = null;
     if (recycled && recycled.recycled) {
       if (!recycled.binPath) { this._drop([id]); return null; }
-      moved = { from: recycled.from, to: recycled.binPath };
-    } else if (note.vaultId && note.filePath && fs.existsSync(note.filePath)) {
-      const dir = this._vaultTrashDir(note.vaultId);
-      const next = path.join(dir, uniqueName(dir, stem(path.basename(note.filePath)), path.extname(note.filePath) || '.md'));
-      fs.renameSync(note.filePath, next);
-      moved = { from: note.filePath, to: next };
-    }
-    if (moved) { note.trashedFrom = moved.from; note.filePath = moved.to; }
-    try {
-      return this._change({ notes: [note] }, () => { note.trashedAt = this.now(); note.sticky = null; return note; });
-    } catch (err) {
-      const live = this.get(id) || note;
-      if (moved) {
-        const { from, to } = moved;
+      const from = recycled.from, to = recycled.binPath;
+      note.trashedFrom = from; note.filePath = to;
+      try {
+        return this._change({ notes: [note] }, () => { note.trashedAt = this.now(); note.sticky = null; return note; });
+      } catch (err) {
+        const live = this.get(id) || note;
         const back = fs.existsSync(from) ? path.join(path.dirname(from), uniqueName(path.dirname(from), stem(path.basename(from)), path.extname(from) || '.md')) : from;
         try { if (H.isRecycleBinPath(to)) restoreFromBin(to, back); else fs.renameSync(to, back); live.filePath = back; delete live.trashedFrom; } catch (_) {  }
+        throw err;
       }
-      throw err;
     }
+    return this._withFiles((files) => {
+      let moved: { from: string, to: string } | null = null;
+      if (note.vaultId && note.filePath && fs.existsSync(note.filePath)) {
+        const dir = this._vaultTrashDir(files, note.vaultId);
+        const next = path.join(dir, uniqueName(dir, stem(path.basename(note.filePath)), path.extname(note.filePath) || '.md'));
+        files.move(note.filePath, next);
+        moved = { from: note.filePath, to: next };
+      }
+      const into = moved;
+      return this._change({ notes: [note] }, () => {
+        if (into) { note.trashedFrom = into.from; note.filePath = into.to; }
+        note.trashedAt = this.now();
+        note.sticky = null;
+        return note;
+      });
+    });
   }
 
   restore(id: string) {
@@ -2446,24 +2540,23 @@ class Store {
     const origin = note.trashedFrom || (v && note.filePath ? path.join(v.path, path.basename(note.filePath)) : null);
     if (note.vaultId && note.filePath && origin && fs.existsSync(note.filePath) && (inBin || /[\\/]\.trash[\\/]/.test(note.filePath))) {
       const dir = path.dirname(origin);
-      fs.mkdirSync(dir, { recursive: true });
-      const next = path.join(dir, uniqueName(dir, stem(path.basename(origin)), path.extname(origin) || '.md'));
-      const wasAt = note.filePath, wasFrom = note.trashedFrom, wasFolder = note.folderId;
-      fs.renameSync(note.filePath, next);
-      note.filePath = next;
-      const folder = this.folders.find((f) => f.vaultId === note.vaultId && f.dirPath && F.pathKey(f.dirPath) === F.pathKey(dir));
-      if (folder) note.folderId = folder.id;
-      else if (this.isHome(note.vaultId) && F.pathKey(dir) === F.pathKey(this._homeDir(null))) note.folderId = null;
-      delete note.trashedFrom;
-      let restored: Note;
-      try {
-        restored = this._change({ notes: [note] }, () => { note.trashedAt = null; if (note.folderId && !this.getFolder(note.folderId)) note.folderId = null; note.updatedAt = this.now(); return note; });
-      } catch (err) {
-        try { fs.renameSync(next, wasAt); } catch (_) {  }
-        const live = this.get(id) || note;
-        live.filePath = wasAt; live.trashedFrom = wasFrom; live.folderId = wasFolder; live.trashedAt = live.trashedAt || note.trashedAt;
-        throw err;
-      }
+      const wasAt = note.filePath;
+      const restored = this._withFiles((files) => {
+        files.makeDir(dir);
+        const next = path.join(dir, uniqueName(dir, stem(path.basename(origin)), path.extname(origin) || '.md'));
+        files.move(wasAt, next);
+        const folder = this.folders.find((f) => f.vaultId === note.vaultId && f.dirPath && F.pathKey(f.dirPath) === F.pathKey(dir));
+        return this._change({ notes: [note] }, () => {
+          note.filePath = next;
+          if (folder) note.folderId = folder.id;
+          else if (this.isHome(note.vaultId) && F.pathKey(dir) === F.pathKey(this._homeDir(null))) note.folderId = null;
+          delete note.trashedFrom;
+          note.trashedAt = null;
+          if (note.folderId && !this.getFolder(note.folderId)) note.folderId = null;
+          note.updatedAt = this.now();
+          return note;
+        });
+      });
       if (inBin) forgetBinRecord(wasAt);
       return restored;
     }
@@ -2483,9 +2576,9 @@ class Store {
     return !!(note.vaultId && !note.trashedAt && note.filePath && fs.existsSync(note.filePath));
   }
 
-  _removeTrashedFile(note: FileNote) {
+  _removeTrashedFile(files: FileSteps, note: FileNote) {
     if (H.isRecycleBinPath(note.filePath)) removeFromBin(note.filePath);
-    else fs.rmSync(note.filePath);
+    else files.removeAfterCommit(note.filePath);
   }
 
   _drop(ids: string[]) {
@@ -2518,16 +2611,20 @@ class Store {
     const note = this.get(id);
     if (!note) return false;
     this.relock(id);
-    if (this._hasTrashedFile(note)) this._removeTrashedFile(note);
-    else if (this._hasLiveVaultFile(note)) fs.rmSync(note.filePath);
-    return this._drop([id]) > 0;
+    return this._withFiles((files) => {
+      if (this._hasTrashedFile(note)) this._removeTrashedFile(files, note);
+      else if (this._hasLiveVaultFile(note)) files.removeAfterCommit(note.filePath);
+      return this._drop([id]) > 0;
+    });
   }
 
   emptyTrash() {
     if (!this.notes.some((n) => n.trashedAt)) return 0;
-    for (const n of this.notes) if (this._hasTrashedFile(n)) { try { this._removeTrashedFile(n); } catch (_) {  } }
-    for (const n of this.notes) if (n.trashedAt) this.relock(n.id);
-    return this._drop(this.notes.filter((n) => n.trashedAt).map((n) => n.id));
+    return this._withFiles((files) => {
+      for (const n of this.notes) if (this._hasTrashedFile(n)) { try { this._removeTrashedFile(files, n); } catch (_) {  } }
+      for (const n of this.notes) if (n.trashedAt) this.relock(n.id);
+      return this._drop(this.notes.filter((n) => n.trashedAt).map((n) => n.id));
+    });
   }
 
   tags() {
@@ -2743,51 +2840,63 @@ class Store {
       folder.name = dirName;
       folder.vaultId = parentVault;
       folder.dirPath = path.join(parentDir, dirName);
-      fs.mkdirSync(folder.dirPath, { recursive: true });
     }
-    return this._change({ folders: true }, () => { this.folders.push(folder); return folder; });
+    const dir = folder.dirPath;
+    return this._withFiles((files) => {
+      if (dir) files.makeDir(dir);
+      return this._change({ folders: true }, () => { this.folders.push(folder); return folder; });
+    });
   }
 
   renameFolder(id: string, name: string) {
     const f = this.getFolder(id);
     if (!f) return null;
-    let next = cleanFolderName(name);
+    const next = cleanFolderName(name);
     if (next === f.name) return f;
-    let moved: Note[] = [];
-    let vaultRenamed = false;
     if (f.vaultId && f.dirPath && !this._isVaultRoot(f)) {
-      const parentDir = path.dirname(f.dirPath);
+      const oldDir = f.dirPath;
+      const parentDir = path.dirname(oldDir);
       assertVaultDirName(next);
       const wanted = H.safeFilename(next);
-      next = wanted.toLowerCase() === path.basename(f.dirPath).toLowerCase() ? wanted : uniqueName(parentDir, wanted, '');
-      const newDir = path.join(parentDir, next);
-      fs.renameSync(f.dirPath, newDir);
-      moved = this._retargetVaultPaths(f.dirPath, newDir);
-      f.dirPath = newDir;
-    } else if (this._isVaultRoot(f) && f.vaultId) {
+      const named = renamedName(oldDir, path.basename(oldDir), wanted, '');
+      const newDir = path.join(parentDir, named);
+      this._withFiles((files) => {
+        files.move(oldDir, newDir);
+        const change: Change = { notes: [], folders: true };
+        this._change(change, (remember) => {
+          change.notes = this._retargetVaultPaths(oldDir, newDir, remember);
+          f.dirPath = newDir;
+          f.name = named;
+        });
+      });
+      return f;
+    }
+    let vaultRenamed = false;
+    if (this._isVaultRoot(f) && f.vaultId) {
       const v = this.getVault(f.vaultId);
       if (v) { v.name = next; vaultRenamed = true; }
     }
-    this._change({ notes: moved, folders: true, vaults: vaultRenamed }, () => { f.name = next; });
+    this._change({ folders: true, vaults: vaultRenamed }, () => { f.name = next; });
     return f;
   }
 
-  _retargetVaultPaths(oldDir: string, newDir: string) {
+  _retargetVaultPaths(oldDir: string, newDir: string, remember: (n: Note) => void) {
     const oldKey = F.pathKey(oldDir);
     const under = (p: string | null | undefined): p is string => !!p && (F.pathKey(p) === oldKey || F.pathKey(p).startsWith(oldKey + '\\'));
     const swap = (p: string) => newDir + path.resolve(p).slice(path.resolve(oldDir).length);
     const moved: Note[] = [];
     for (const n of this.notes) {
-      let changed = false;
-      if (under(n.filePath)) { n.filePath = swap(n.filePath); changed = true; }
-      if (under(n.trashedFrom)) { n.trashedFrom = swap(n.trashedFrom); changed = true; }
-      if (changed) moved.push(n);
+      if (!under(n.filePath) && !under(n.trashedFrom)) continue;
+      remember(n);
+      if (under(n.filePath)) n.filePath = swap(n.filePath);
+      if (under(n.trashedFrom)) n.trashedFrom = swap(n.trashedFrom);
+      moved.push(n);
     }
     for (const d of this.folders) if (d.dirPath && under(d.dirPath) && F.pathKey(d.dirPath) !== oldKey) d.dirPath = swap(d.dirPath);
     return moved;
   }
 
-  _relocateFolder(id: string, parentId: string | null) {
+  _relocateFolder(files: FileSteps, id: string, parentId: string | null) {
     const f = this.getFolder(id);
     if (!f) return { error: 'Folder not found.' };
     parentId = parentId || null;
@@ -2796,8 +2905,8 @@ class Store {
       if (!this.getFolder(parentId)) return { error: 'Target folder not found.' };
       if (this.descendantIds(id).has(parentId)) return { error: 'A folder cannot be moved into one of its own subfolders.' };
     }
-    if ((f.parentId || null) === parentId) return { folder: f, moved: [], apply: () => {} };
-    let moved: Note[] = [];
+    if ((f.parentId || null) === parentId) return { folder: f, apply: (): Note[] => [] };
+    let into: { from: string; to: string } | null = null;
     if (f.vaultId) {
       const target = parentId ? this.getFolder(parentId) : null;
       if (this._isVaultRoot(f)) return { error: 'A vault root stays at the top level. Remove the vault in Settings instead.' };
@@ -2805,21 +2914,32 @@ class Store {
       const from = f.dirPath;
       if (!targetDir || !from || (target && target.vaultId !== f.vaultId)) return { error: 'A vault folder can only move within its vault.' };
       const newDir = path.join(targetDir, uniqueName(targetDir, path.basename(from), ''));
-      retryWhileBusy(() => fs.renameSync(from, newDir));
-      moved = this._retargetVaultPaths(from, newDir);
-      f.dirPath = newDir;
-      f.name = path.basename(newDir);
+      files.move(from, newDir);
+      into = { from, to: newDir };
     } else if (parentId && this.getFolder(parentId)?.vaultId) {
       return { error: 'Plain folders cannot move into a vault. Create the folder inside the vault instead.' };
     }
-    return { folder: f, moved, apply: () => { f.parentId = parentId; f.order = null; } };
+    const moved = into;
+    return {
+      folder: f,
+      apply: (remember: (n: Note) => void) => {
+        f.parentId = parentId; f.order = null;
+        if (!moved) return [];
+        f.dirPath = moved.to;
+        f.name = path.basename(moved.to);
+        return this._retargetVaultPaths(moved.from, moved.to, remember);
+      },
+    };
   }
 
   moveFolder(id: string, parentId: string | null) {
-    const r = this._relocateFolder(id, parentId);
-    if ('error' in r) return r;
-    this._change({ notes: r.moved, folders: true }, r.apply);
-    return { folder: r.folder };
+    return this._withFiles((files) => {
+      const r = this._relocateFolder(files, id, parentId);
+      if ('error' in r) return r;
+      const change: Change = { notes: [], folders: true };
+      this._change(change, (remember) => { change.notes = r.apply(remember); });
+      return { folder: r.folder };
+    });
   }
 
   siblingFolders(parentId: string | null) {
@@ -2834,12 +2954,15 @@ class Store {
       if (!before || beforeId === id) return { error: 'Target folder not found.' };
       if ((before.parentId || null) !== parentId) return { error: 'The folder to place it before is in another folder.' };
     }
-    const r = this._relocateFolder(id, parentId);
-    if ('error' in r) return r;
-    const siblings = this.siblingFolders(parentId).filter((f) => f.id !== id);
-    siblings.splice(beforeId ? siblings.findIndex((f) => f.id === beforeId) : siblings.length, 0, r.folder);
-    this._change({ notes: r.moved, folders: true }, () => { r.apply(); siblings.forEach((f, i) => { f.order = i; }); });
-    return { folder: r.folder };
+    return this._withFiles((files) => {
+      const r = this._relocateFolder(files, id, parentId);
+      if ('error' in r) return r;
+      const siblings = this.siblingFolders(parentId).filter((f) => f.id !== id);
+      siblings.splice(beforeId ? siblings.findIndex((f) => f.id === beforeId) : siblings.length, 0, r.folder);
+      const change: Change = { notes: [], folders: true };
+      this._change(change, (remember) => { change.notes = r.apply(remember); siblings.forEach((f, i) => { f.order = i; }); });
+      return { folder: r.folder };
+    });
   }
 
   deleteFolder(id: string) {
@@ -2847,30 +2970,40 @@ class Store {
     if (!f) return null;
     const parent = f.parentId || null;
     if (this._isVaultRoot(f)) return { error: 'Remove a vault in Settings; its files stay on disk.' };
-    if (f.vaultId && f.dirPath) {
-      const parentDir = path.dirname(f.dirPath);
-      const byKey = this._notesByPathKey();
-      for (const e of fs.readdirSync(f.dirPath, { withFileTypes: true })) {
-        const from = path.join(f.dirPath, e.name);
-        const ext = e.isDirectory() ? '' : path.extname(e.name);
-        const to = path.join(parentDir, uniqueName(parentDir, e.isDirectory() ? e.name : stem(e.name), ext));
-        fs.renameSync(from, to);
-        if (e.isDirectory()) this._retargetVaultPaths(from, to);
-        else { const n = byKey.get(F.pathKey(from)); if (n) n.filePath = to; }
+    const dir = f.vaultId ? f.dirPath : null;
+    return this._withFiles((files) => {
+      const moves: { from: string; to: string; isDir: boolean }[] = [];
+      if (dir) {
+        const parentDir = path.dirname(dir);
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+          const from = path.join(dir, e.name);
+          const ext = e.isDirectory() ? '' : path.extname(e.name);
+          const to = path.join(parentDir, uniqueName(parentDir, e.isDirectory() ? e.name : stem(e.name), ext));
+          files.move(from, to);
+          moves.push({ from, to, isDir: e.isDirectory() });
+        }
+        files.removeDir(dir);
       }
-      const dirKey = F.pathKey(f.dirPath);
-      for (const n of this.notes) if (n.trashedFrom && F.pathKey(path.dirname(n.trashedFrom)) === dirKey) n.trashedFrom = path.join(parentDir, path.basename(n.trashedFrom));
-      try { fs.rmdirSync(f.dirPath); } catch (_) {  }
-    }
-    return this._commit(() => {
-      let movedNotes = 0, movedFolders = 0;
-      for (const n of this.notes) if (n.folderId === id) { n.folderId = parent; movedNotes++; }
-      for (const c of this.folders) if (c.parentId === id) { c.parentId = parent; c.order = null; movedFolders++; }
-      this.folders = this.folders.filter((x) => x.id !== id);
-      this.settings.expandedFolders = this.settings.expandedFolders.filter((x) => x !== id);
-      this.settings.treeExpanded = this.settings.treeExpanded.filter((x) => x !== id);
-      return { movedNotes, movedFolders, parentId: parent };
-    }, undefined, { notes: [], dropped: [] });
+      return this._commit((remember) => {
+        if (dir) {
+          const parentDir = path.dirname(dir);
+          const byKey = this._notesByPathKey();
+          for (const m of moves) {
+            if (m.isDir) this._retargetVaultPaths(m.from, m.to, remember);
+            else { const n = byKey.get(F.pathKey(m.from)); if (n) n.filePath = m.to; }
+          }
+          const dirKey = F.pathKey(dir);
+          for (const n of this.notes) if (n.trashedFrom && F.pathKey(path.dirname(n.trashedFrom)) === dirKey) n.trashedFrom = path.join(parentDir, path.basename(n.trashedFrom));
+        }
+        let movedNotes = 0, movedFolders = 0;
+        for (const n of this.notes) if (n.folderId === id) { n.folderId = parent; movedNotes++; }
+        for (const c of this.folders) if (c.parentId === id) { c.parentId = parent; c.order = null; movedFolders++; }
+        this.folders = this.folders.filter((x) => x.id !== id);
+        this.settings.expandedFolders = this.settings.expandedFolders.filter((x) => x !== id);
+        this.settings.treeExpanded = this.settings.treeExpanded.filter((x) => x !== id);
+        return { movedNotes, movedFolders, parentId: parent };
+      }, undefined, { notes: [], dropped: [] });
+    });
   }
 
   getSettings() {
