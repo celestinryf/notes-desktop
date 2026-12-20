@@ -17,6 +17,8 @@ export type TexDetection = { install: TexInstall | null, looked: string[], probl
 export type RunResult = { code: number | null, stdout: string };
 export type Runner = (exe: Exe, args: string[]) => Promise<RunResult>;
 type Env = Record<string, string | undefined>;
+export type TexHost = { platform: NodeJS.Platform, root: string };
+const thisHost = (): TexHost => ({ platform: process.platform, root: path.sep });
 
 const PROBE_FILE = 'article.cls';
 const names = (name: string) => (process.platform === 'win32' ? [name + '.exe', name + '.cmd', name] : [name]);
@@ -26,19 +28,27 @@ function isDir(p: string) {
   try { return fs.statSync(p).isDirectory(); } catch (_) { return false; }
 }
 
-function texLiveDirs(drive: string) {
-  const top = path.join(drive + path.sep, 'texlive');
+function texLiveDirs(top: string, bins: string[]) {
   let years: string[];
   try { years = fs.readdirSync(top).filter((y) => /^\d{4}$/.test(y)).sort().reverse(); } catch (_) { return []; }
-  return years.flatMap((y) => ['windows', 'win64', 'win32'].map((b) => path.join(top, y, 'bin', b)));
+  return years.flatMap((y) => bins.map((b) => path.join(top, y, 'bin', b)));
 }
 
-export function candidateDirs(env: Env) {
+function systemDirs(host: TexHost) {
+  const at = (...parts: string[]) => path.join(host.root, ...parts);
+  const texLive = (bins: string[]) => texLiveDirs(at('usr', 'local', 'texlive'), bins);
+  if (host.platform === 'darwin') return [at('Library', 'TeX', 'texbin'), ...texLive(['universal-darwin']), at('opt', 'homebrew', 'bin'), at('usr', 'local', 'bin')];
+  if (host.platform === 'linux') return [...texLive(['x86_64-linux', 'aarch64-linux']), at('usr', 'bin')];
+  return [];
+}
+
+export function candidateDirs(env: Env, host?: TexHost) {
   if (env.NOTES_APP_TEX_DIR) return [path.resolve(env.NOTES_APP_TEX_DIR)];
   const dirs = (env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
   if (env.LOCALAPPDATA) dirs.push(path.join(env.LOCALAPPDATA, 'Programs', 'MiKTeX', 'miktex', 'bin', 'x64'));
   if (env.ProgramFiles) dirs.push(path.join(env.ProgramFiles, 'MiKTeX', 'miktex', 'bin', 'x64'));
-  dirs.push(...texLiveDirs(env.SystemDrive || 'C:'));
+  dirs.push(...texLiveDirs(path.join((env.SystemDrive || 'C:') + path.sep, 'texlive'), ['windows', 'win64', 'win32']));
+  if (host) dirs.push(...systemDirs(host));
   const seen = new Set<string>();
   return dirs.filter((d) => { const k = path.resolve(d).toLowerCase(); if (seen.has(k) || !isDir(d)) return false; seen.add(k); return true; });
 }
@@ -57,8 +67,8 @@ export function distributionOf(versionLine: string) {
   return m ? m[1] : first.trim().slice(0, 80) || 'TeX';
 }
 
-export async function detectTex(env: Env, run: Runner = runQuietly): Promise<TexDetection> {
-  const looked = candidateDirs(env);
+export async function detectTex(env: Env, run: Runner = runQuietly, host: TexHost = thisHost()): Promise<TexDetection> {
+  const looked = candidateDirs(env, host);
   for (const dir of looked) {
     const engines: Partial<Record<TexEngineName, Exe>> = {};
     for (const e of ENGINES) { const exe = find(dir, e); if (exe) engines[e] = exe; }
