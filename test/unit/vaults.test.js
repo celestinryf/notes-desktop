@@ -425,3 +425,32 @@ test('deleting a live vault note forever removes its file, so the next scan does
   await store.scanVault(v.id);
   assert.equal(store.notes.some((n) => n.title === 'Inbox'), false);
 });
+
+test('a vault watcher that fails is closed and replaced, so the vault is still watched and nothing is left open', async () => {
+  const dir = makeVaultDir();
+  const store = new Store(tmp()).load();
+  const v = store.addVault({ path: dir, autoSync: false });
+  const vm = new VaultManager(store, { debounceMs: 50, rescanDebounceMs: 50 });
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const fail = (w) => {
+    let closed = false;
+    const close = w.close;
+    w.close = function () { closed = true; return close.call(this); };
+    w.emit('error', Object.assign(new Error('ENOENT: no such file or directory, scandir'), { code: 'ENOENT' }));
+    return closed;
+  };
+  await vm.open(v.id, { pull: false });
+  const first = vm.watchers.get(v.id);
+  assert.equal(fail(first), true, 'the failed watcher is closed');
+  for (let i = 0; i < 250 && !vm.watchers.has(v.id); i++) await pause(20);
+  assert.ok(vm.watchers.has(v.id) && vm.watchers.get(v.id) !== first, 'a new watcher takes its place');
+  fs.writeFileSync(path.join(dir, 'After.md'), 'after\n');
+  for (let i = 0; i < 250 && !store.notes.some((n) => n.title === 'After'); i++) await pause(20);
+  assert.ok(store.notes.some((n) => n.title === 'After'), 'a file added after the failure becomes a note');
+
+  assert.equal(fail(vm.watchers.get(v.id)), true);
+  vm.closeAll();
+  await pause(200);
+  assert.equal(vm.watchers.size, 0, 'closing the vaults before the watcher comes back leaves nothing open');
+  assert.equal(vm.timers.size, 0);
+});
