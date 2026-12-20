@@ -545,6 +545,24 @@ test('a half-written notes.json is left alone while it may still be written, the
   assert.equal(reload(store).get(a.id).title, 'A');
 });
 
+test('an outside notes.json that holds invalid UTF-8 is handled like a half-written one: left alone, then kept aside byte for byte', () => {
+  const { store, a } = twoNotes();
+  const heard = listen(store);
+  editOutside(store, (doc) => { rowOf(doc, a.id).title = 'renamed outside'; });
+  const bytes = fs.readFileSync(store.file);
+  const at = bytes.indexOf('renamed outside');
+  const damaged = Buffer.concat([bytes.subarray(0, at), Buffer.from([0xff]), bytes.subarray(at)]);
+  fs.writeFileSync(store.file, damaged);
+  assert.deepEqual(store.syncWithDisk(), { kind: 'unreadable' });
+  assert.ok(fs.readFileSync(store.file).equals(damaged), 'the file is left as it was');
+  assert.deepEqual(heard.edits, []);
+  assert.equal(store.get(a.id).title, 'A', 'nothing is merged from it');
+  const edit = store.syncWithDisk({ unreadable: 'set-aside' });
+  assert.equal(edit.kind, 'set-aside');
+  assert.ok(fs.readFileSync(edit.file).equals(damaged), 'the copy kept aside has the exact bytes');
+  assert.equal(reload(store).get(a.id).title, 'A');
+});
+
 test('a deleted notes.json is written again from what Notes holds', () => {
   const { store, a } = twoNotes();
   store.update(a.id, { body: 'journaled' });
