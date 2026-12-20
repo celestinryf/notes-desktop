@@ -31,6 +31,7 @@ const readDoc = (store) => JSON.parse(fs.readFileSync(store.file, 'utf8'));
 const rowOf = (doc, id) => doc.notes.find((n) => n.id === id);
 const reload = (store) => new Store(store.dir).load();
 const keptAside = (store) => fs.readdirSync(store.dir).filter((f) => f.startsWith('notes.json.outside-'));
+const staleJournals = (store) => fs.readdirSync(store.dir).filter((f) => f.startsWith('notes.journal.stale-'));
 
 function writeDoc(store, doc) {
   const tmp = store.file + '.writing';
@@ -178,6 +179,25 @@ test('a notes.json changed outside is kept aside before a full save writes over 
   const again = reload(store);
   assert.ok(again.get(a.id));
   assert.ok(again.get(c.id));
+});
+
+test('records another instance appended to the journal are kept aside before a full save replaces it, and a copy that fails fails the save', () => {
+  const { store, a } = twoNotes();
+  store.update(a.id, { body: 'journaled' });
+  fs.appendFileSync(store.journalFile, '\n{"change":[{"note":{"id":"o","title":"from another instance"}}]}');
+  const grown = fs.readFileSync(store.journalFile, 'utf8');
+  const realCopy = fs.copyFileSync;
+  fs.copyFileSync = (from, to, mode) => {
+    if (String(to).includes('.stale-')) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    return realCopy(from, to, mode);
+  };
+  try { assert.throws(() => store.save(), (err) => err.code === 'EPERM'); } finally { fs.copyFileSync = realCopy; }
+  assert.equal(fs.readFileSync(store.journalFile, 'utf8'), grown, 'not replaced without a copy');
+  store.save();
+  const kept = staleJournals(store);
+  assert.equal(kept.length, 1);
+  assert.equal(fs.readFileSync(path.join(store.dir, kept[0]), 'utf8'), grown);
+  assert.equal(reload(store).get(a.id).body, 'journaled');
 });
 
 test('when the write after a merge fails, nothing is announced, nothing is merged or copied again, retries wait a moment, and the news comes once the write works', () => {

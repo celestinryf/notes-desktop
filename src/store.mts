@@ -1088,21 +1088,26 @@ class Store {
   }
 
   _setAside() {
-    let at = this.now();
-    while (fs.existsSync(this._setAsidePath(at))) at++;
-    const target = this._setAsidePath(at);
-    fs.copyFileSync(this.file, target);
-    return target;
+    return this._keepAside(this.file, OUTSIDE_COPY_INFIX);
   }
 
-  _setAsidePath(at: number) {
-    return path.join(this.dir, path.basename(this.file) + OUTSIDE_COPY_INFIX + at);
+  _keepAside(file: string, infix: string) {
+    let at = this.now();
+    while (fs.existsSync(file + infix + at)) at++;
+    const target = file + infix + at;
+    fs.copyFileSync(file, target);
+    return target;
   }
 
   _keepOutsideEdit() {
     const stamp = stampOf(this.file);
     if (!stamp || sameStamp(stamp, this.base.stamp) || (this.taken && sameStamp(stamp, this.taken.stamp))) return;
     this.unannounced.push({ kind: 'set-aside', file: this._setAside() });
+  }
+
+  _keepGrownJournal() {
+    const stamp = stampOf(this.journalFile);
+    if (this.journalId !== null && stamp && stamp.size > 0 && stamp.size !== this.journalBytes) this._keepAside(this.journalFile, STALE_JOURNAL_INFIX);
   }
 
   _journalIntact() {
@@ -1123,6 +1128,7 @@ class Store {
 
   _compact() {
     fs.mkdirSync(this.dir, { recursive: true });
+    this._keepGrownJournal();
     const journalId = crypto.randomUUID();
     const text = JSON.stringify(this.serialize(journalId), null, 2);
     writeFileAtomic(this.file, text);
