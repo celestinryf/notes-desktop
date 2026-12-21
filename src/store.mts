@@ -394,10 +394,15 @@ class FileSteps {
 
   undo() {
     for (let step = this.done.pop(); step; step = this.done.pop()) {
-      if (!undoStep(step)) { this.finish(); return false; }
+      if (!undoStep(step)) { this.forget(); return false; }
     }
-    this.finish();
+    this.forget();
     return true;
+  }
+
+  forget() {
+    this.done = [];
+    this.removeAfter = [];
   }
 
   finish() {

@@ -426,6 +426,75 @@ test('deleting a live vault note forever removes its file, so the next scan does
   assert.equal(store.notes.some((n) => n.title === 'Inbox'), false);
 });
 
+const denied = () => Object.assign(new Error('EACCES: permission denied, open'), { code: 'EACCES' });
+const setAside = (dir) => fs.readdirSync(dir).filter((f) => f.endsWith('.notes-removed'));
+
+test('a delete forever whose save fails keeps the set-aside copy when its path is taken before the undo', async () => {
+  const dir = makeVaultDir();
+  const store = new Store(tmp()).load();
+  const v = store.addVault({ path: dir });
+  await store.scanVault(v.id);
+  const inbox = store.notes.find((n) => n.title === 'Inbox');
+  store.save = () => {
+    fs.writeFileSync(path.join(dir, 'Inbox.md'), 'another program wrote this file');
+    throw denied();
+  };
+  assert.throws(() => store.destroy(inbox.id), /EACCES/);
+  assert.equal(fs.readFileSync(path.join(dir, 'Inbox.md'), 'utf8'), 'another program wrote this file');
+  const copies = setAside(dir);
+  assert.equal(copies.length, 1, 'the set-aside copy is kept');
+  assert.equal(fs.readFileSync(path.join(dir, copies[0]), 'utf8'), '# Inbox\n\nhello\n');
+});
+
+test('a delete forever whose save fails moves the file back and leaves no set-aside copy', async () => {
+  const dir = makeVaultDir();
+  const store = new Store(tmp()).load();
+  const v = store.addVault({ path: dir });
+  await store.scanVault(v.id);
+  const inbox = store.notes.find((n) => n.title === 'Inbox');
+  store.save = () => { throw denied(); };
+  assert.throws(() => store.destroy(inbox.id), /EACCES/);
+  assert.equal(fs.readFileSync(path.join(dir, 'Inbox.md'), 'utf8'), '# Inbox\n\nhello\n');
+  assert.deepEqual(setAside(dir), []);
+  assert.ok(store.get(inbox.id), 'the note stays in the library');
+});
+
+test('a lock whose save fails and whose undo cannot finish deletes no file holding the note', () => {
+  const store = new Store(tmp()).load();
+  const dir = tmp();
+  store.addHomeVault(dir);
+  const plan = store.create({ title: 'Plan', body: 'secret plan\n' });
+  const plainPath = plan.filePath;
+  store.save = () => {
+    fs.writeFileSync(plainPath, 'another program wrote this file');
+    throw denied();
+  };
+  assert.throws(() => store.lockNote(plan.id, 'pw'), /EACCES/);
+  const copies = setAside(dir);
+  assert.equal(copies.length, 1, 'the set-aside plain file is kept');
+  assert.equal(fs.readFileSync(path.join(dir, copies[0]), 'utf8'), 'secret plan\n');
+  assert.equal(fs.readdirSync(dir).filter((f) => f.endsWith('.mdlock')).length, 1, 'the sealed file is kept');
+});
+
+test('removing a lock whose save fails and whose undo cannot finish deletes no file holding the note', () => {
+  const store = new Store(tmp()).load();
+  const dir = tmp();
+  store.addHomeVault(dir);
+  const plan = store.create({ title: 'Plan', body: 'secret plan\n' });
+  store.lockNote(plan.id, 'pw');
+  const sealedPath = store.get(plan.id).filePath;
+  const sealed = fs.readFileSync(sealedPath, 'utf8');
+  store.save = () => {
+    fs.writeFileSync(sealedPath, 'another program wrote this file');
+    throw denied();
+  };
+  assert.throws(() => store.removeLock(plan.id, 'pw'), /EACCES/);
+  const copies = setAside(dir);
+  assert.equal(copies.length, 1, 'the set-aside sealed file is kept');
+  assert.equal(fs.readFileSync(path.join(dir, copies[0]), 'utf8'), sealed);
+  assert.equal(fs.readFileSync(path.join(dir, 'Plan.md'), 'utf8'), 'secret plan\n', 'the plain file written for the unlock is kept');
+});
+
 test('a vault watcher that fails is closed and replaced, so the vault is still watched and nothing is left open', async () => {
   const dir = makeVaultDir();
   const store = new Store(tmp()).load();
