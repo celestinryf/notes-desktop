@@ -9,6 +9,8 @@ Before doing any work, read from that folder:
 3. The note your task touches: Architecture, Features, Decisions and Findings, or Testing and Gotchas
 4. For any change a person can see (layout, styles, a button, a menu, a dialog, copy): `Notes App - Design System.md`
 
+In a cloud session that folder is not on the machine. Skip the reads above and the writes and status update below: work from the ticket and this repo, and put decisions and status in the PR body instead.
+
 Write decisions and findings back to that folder (there are no handoff notes: the day's record goes into `Notes App - Decisions and Findings.md`). Update `Notes App - Current Status.md` at the end of every prompt: overwrite it with where things stand, what is in progress, what is next, and the decisions waiting on the user.
 
 ## UI work (required for any visible change)
