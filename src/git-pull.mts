@@ -164,9 +164,9 @@ function textsOfOneNote(key: string, merged: TreeChange[], ours: Names, theirs: 
   return { keep: mine, copy: other === mine || other === before ? null : other };
 }
 
-async function settleSpellings(ctx: PullContext, mergedTree: string, ours: string, theirs: string, stamp: string) {
+async function settleSpellings(ctx: PullContext, merged: { tree: string, copies: string[] }, ours: string, theirs: string, stamp: string) {
   const mergeBase = await run(['merge-base', ours, theirs], ctx.dir);
-  const files = await filesOf(ctx.dir, mergedTree);
+  const files = await filesOf(ctx.dir, merged.tree);
   const ourFiles = await filesOf(ctx.dir, ours), theirFiles = await filesOf(ctx.dir, theirs);
   const baseFiles = mergeBase.ok ? await filesOf(ctx.dir, mergeBase.stdout.trim()) : [];
   if (!files || !ourFiles || !theirFiles || !baseFiles) return null;
@@ -174,11 +174,12 @@ async function settleSpellings(ctx: PullContext, mergedTree: string, ours: strin
   const absOf = (rel: string) => path.join(ctx.tree, ...rel.split('/'));
   const settledPath = (rel: string) => {
     const parts = rel.split('/');
-    let settled = '';
+    let settled = '', parentsMatch = true;
     parts.slice(0, -1).forEach((name, i) => {
-      const wanted = folderName(parts.slice(0, i + 1).join('/').toLowerCase(), name, inOurs, inTheirs, inBase);
-      const known = inBase.folders.get(parts.slice(0, i + 1).join('/').toLowerCase());
-      settled += (known?.length === 1 || sameEntry(absOf(settled + name), absOf(settled + wanted)) ? wanted : name) + '/';
+      const key = parts.slice(0, i + 1).join('/').toLowerCase();
+      const wanted = folderName(key, name, inOurs, inTheirs, inBase);
+      parentsMatch = parentsMatch && inBase.folders.get(key)?.length === 1 && ![inOurs, inTheirs].some((side) => (side.folders.get(key) || []).length > 1);
+      settled += (parentsMatch || sameEntry(absOf(settled + name), absOf(settled + wanted)) ? wanted : name) + '/';
     });
     return settled + parts[parts.length - 1];
   };
@@ -197,7 +198,9 @@ async function settleSpellings(ctx: PullContext, mergedTree: string, ours: strin
   const mergedNotes = byLowerCase(files);
   const taken = new Set(kept.keys());
   const copied = new Set<string>();
-  const removed: string[] = [], added: string[] = [], keeps: string[] = [], copies: string[] = [];
+  const removed: string[] = [], added: string[] = [], keeps: string[] = [];
+  const settledNames = new Map(placed.map(({ file, rel }) => [file.path, rel]));
+  const copies = merged.copies.map((copy) => settledNames.get(copy) || copy);
   for (const entry of placed) {
     const { file, rel } = entry;
     const key = rel.toLowerCase();
@@ -218,8 +221,8 @@ async function settleSpellings(ctx: PullContext, mergedTree: string, ours: strin
     copies.push(copy);
     added.push(file.mode + ' ' + other + ' 0\t' + copy);
   }
-  if (!removed.length) return { tree: mergedTree, copies };
-  const tree = await editedTree(ctx, mergedTree, removed.concat(added, keeps));
+  if (!removed.length) return merged;
+  const tree = await editedTree(ctx, merged.tree, removed.concat(added, keeps));
   return tree ? { tree, copies } : null;
 }
 
@@ -314,7 +317,7 @@ async function withSurvivors(ctx: PullContext, changes: TreeChange[], target: st
   if (!files) return null;
   const left = byLowerCase(files);
   const absOf = (rel: string) => path.join(ctx.tree, ...rel.split('/'));
-  return relevant.concat(lone.flatMap((c) => (left.get(c.path.toLowerCase()) || []).filter((f) => sameEntry(absOf(f.path), absOf(c.path))).slice(0, 1)));
+  return relevant.concat([...new Set(lone.flatMap((c) => (left.get(c.path.toLowerCase()) || []).filter((f) => sameEntry(absOf(f.path), absOf(c.path))).slice(0, 1)))]);
 }
 
 async function applyChanges(ctx: PullContext, relevant: TreeChange[], stamp: string) {
@@ -324,33 +327,35 @@ async function applyChanges(ctx: PullContext, relevant: TreeChange[], stamp: str
   const copies: string[] = [];
   const byName = byLowerCase(relevant);
   respellFolders(ctx.tree, relevant);
+  const same = (one: TreeChange, other: TreeChange) => sameEntry(absOf(one.path), absOf(other.path));
+  const lookOf = (c: TreeChange) => looks.get(absOf(c.path)) || null;
   for (const group of byName.values()) {
-    const leaving = group.filter((c) => !c.newOid), arrivals = group.filter((c) => c.newOid);
-    const paired = Math.min(leaving.length, arrivals.length);
-    for (let i = 0; i < paired; i++) {
-      const gone = leaving[i], arriving = arrivals[i];
-      const from = absOf(gone.path), to = absOf(arriving.path);
-      const look = looks.get(from) || null;
+    const leaving = group.filter((c) => !c.newOid);
+    const placed: TreeChange[] = [];
+    for (const arriving of group.filter((c) => c.newOid)) {
+      const to = absOf(arriving.path);
       const data = await blobOf(ctx, arriving);
-      const moved = !look ? writeIfStill(to, data, null)
-        : look.oid === gone.oldOid && stillAsLooked(from, look) ? renameByCase(from, to, data)
-        : look.oid === arriving.newOid;
+      const twin = placed.find((c) => same(c, arriving));
+      if (twin) {
+        if (twin.newOid !== arriving.newOid) copies.push(writeCopy(ctx, to, data, stamp));
+        continue;
+      }
+      const isNewName = !arriving.oldOid && !fs.existsSync(to);
+      const gone = leaving.find((c) => lookOf(c)?.oid === c.oldOid && (isNewName || same(c, arriving)));
+      const look = lookOf(gone || arriving);
+      placed.push(arriving);
+      if (gone) leaving.splice(leaving.indexOf(gone), 1);
+      else if (look && look.oid === arriving.newOid) continue;
+      const moved = gone ? stillAsLooked(absOf(gone.path), look) && renameByCase(absOf(gone.path), to, data)
+        : (look ? look.oid : null) === arriving.oldOid && writeIfStill(to, data, look);
       if (moved) changed.push(arriving.path);
       else copies.push(writeCopy(ctx, to, data, stamp));
     }
-    const stillHeld = (c: TreeChange) => arrivals.some((arrival) => sameEntry(absOf(arrival.path), absOf(c.path)));
-    for (const c of leaving.slice(paired).filter((c) => !stillHeld(c)).concat(arrivals.slice(paired))) {
-      const file = absOf(c.path);
-      const look = looks.get(file) || null;
-      const untouched = (look ? look.oid : null) === c.oldOid;
-      if (!c.newOid) {
-        if (untouched && look && stillAsLooked(file, look)) { await ctx.discard(file); changed.push(c.path); }
-        continue;
-      }
-      if (look && look.oid === c.newOid) continue;
-      const data = await blobOf(ctx, c);
-      if (untouched && writeIfStill(file, data, look)) changed.push(c.path);
-      else copies.push(writeCopy(ctx, file, data, stamp));
+    for (const gone of leaving) {
+      const look = lookOf(gone);
+      if (!look || look.oid !== gone.oldOid || placed.some((c) => same(c, gone)) || !stillAsLooked(absOf(gone.path), look)) continue;
+      await ctx.discard(absOf(gone.path));
+      changed.push(gone.path);
     }
   }
   return { changed, copies };
@@ -383,13 +388,13 @@ async function pullInto(ctx: PullContext): Promise<PullResult> {
     if (!/^[0-9a-f]{40,64}$/.test(tree)) return { ok: false, error: 'merge failed: ' + (m.error || 'no tree') };
     const resolved = entries.length ? await resolveConflicts(ctx, tree, entries, stamp) : { tree, copies: [] };
     if (!resolved) return { ok: false, error: 'could not settle the conflicts' };
-    const settled = await settleSpellings(ctx, resolved.tree, ours, theirs, stamp);
+    const settled = await settleSpellings(ctx, resolved, ours, theirs, stamp);
     if (!settled) return { ok: false, error: 'could not settle the conflicts' };
     const commit = await run(AUTHOR.concat(['commit-tree', settled.tree, '-p', ours, '-p', theirs, '-m', 'sync ' + stamp]), ctx.dir, 60000);
     if (!commit.ok) return { ok: false, error: commit.error || 'could not record the merge' };
     target = commit.stdout.trim();
     merged = true;
-    mergeCopies = resolved.copies.concat(settled.copies);
+    mergeCopies = settled.copies;
   }
   const diff = ours
     ? await run(['diff-tree', '-r', '-z', '--no-renames', '--raw', ours, target], ctx.dir, 120000)
