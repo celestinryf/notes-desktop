@@ -4,14 +4,17 @@ import { run, runBytes, spawnGit, AUTHOR } from './git-run.mts';
 import type { GitRun } from './git-run.mts';
 import { pullInto } from './git-pull.mts';
 import type { PullResult } from './git-pull.mts';
-import { MAX_TEXT_BYTES, NOTE_FILE_EXT, isRecord, isAuthFailure } from './shared/helpers.mts';
+import { MAX_TEXT_BYTES, NOTE_FILE_EXT, IMAGE_EXT, extOf, isRecord, isAuthFailure } from './shared/helpers.mts';
 import { VersionClock, DEFAULT_TIMING, uniformTiming } from './version-timing.mts';
 import type { VersionTiming } from './version-timing.mts';
 
 const COPY_RETRIES = 8;
 const NOTE_EXTS = [...NOTE_FILE_EXT, 'mdlock'];
 const LINKED_DIR = '.linked';
-const TREE_EXCLUDE = ['*', '!*/'].concat(NOTE_EXTS.map((ext) => '!*.' + ext), ['.trash/', '.obsidian/']).join('\n') + '\n';
+const anyCase = (ext: string) => ext.replace(/[a-z]/g, (c) => '[' + c + c.toUpperCase() + ']');
+const TREE_EXCLUDE = ['*', '!*/'].concat(NOTE_EXTS.map((ext) => '!*.' + ext), Array.from(IMAGE_EXT, (ext) => '!*.' + anyCase(ext)), ['.trash/', '.obsidian/']).join('\n') + '\n';
+const MAX_PICTURE_BYTES = 25 * 1024 * 1024;
+const isPicturePath = (rel: string) => /\.[^./]+$/.test(rel) && IMAGE_EXT.has(extOf(rel));
 const STALE_LOCK_MS = 10000;
 const COMMIT_TIMEOUT_MS = 10 * 60 * 1000;
 const HASH_BATCH = 500;
@@ -166,9 +169,18 @@ class GitSync {
     return file;
   }
 
-  async _addTree(tree: string) {
+  async _picturesOverCap(tree: string): Promise<GitRun | string[]> {
+    const listed = await this._inTree(tree, ['ls-files', '-z', '-c', '-o', '--exclude-standard'], 120000);
+    if (!listed.ok) return listed;
+    const pictures = listed.stdout.split('\0').filter((rel) => rel && isPicturePath(rel) && rel.split('/')[0] !== LINKED_DIR);
+    const sizes = await Promise.all(pictures.map((rel) => fs.promises.stat(path.join(tree, ...rel.split('/'))).then((s) => s.size, () => 0)));
+    return pictures.filter((_, i) => sizes[i] > MAX_PICTURE_BYTES);
+  }
+
+  async _addTree(tree: string, leftOut: string[]) {
+    const pathspecs = ['.', ':(exclude)' + LINKED_DIR].concat(leftOut.map((rel) => ':(exclude,literal)' + rel)).join('\0');
     for (let pass = 0; ; pass++) {
-      const added = await this._inTree(tree, ['add', '-A', '--', '.', ':(exclude)' + LINKED_DIR], 120000);
+      const added = await this._inTree(tree, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], 120000, pathspecs);
       const file = this._treeExclude();
       const have = fs.readFileSync(file, 'utf8');
       const fresh = added.ok ? [] : Array.from(String(added.error).matchAll(/'([^'\n]+)\/' does not have a commit checked out/g), (m) => '/' + m[1].replace(/[\\*?[\]!#]/g, '\\$&') + '/').filter((line) => !have.split('\n').includes(line));
@@ -188,7 +200,9 @@ class GitSync {
     if (tree) {
       const cleared = await this._unstage(tree, ['notes.json'].concat(this._keptOutOf(tree)));
       if (!cleared.ok) return cleared;
-      const added = await this._addTree(tree);
+      const big = await this._picturesOverCap(tree);
+      if (!Array.isArray(big)) return big;
+      const added = await this._addTree(tree, big);
       if (!added.ok) return added;
       const keptNow = this._keptOutOf(tree);
       const recleared = keptNow.length ? await this._unstage(tree, keptNow) : added;
@@ -613,4 +627,4 @@ function parseVersion(chunk: string): RawVersion {
 }
 
 export type { FileCommit, LinkedFile, KeptOut, RawVersion, Pulled };
-export { GitSync, LINKED_DIR, NOTE_EXTS, parseVersion };
+export { GitSync, LINKED_DIR, NOTE_EXTS, MAX_PICTURE_BYTES, isPicturePath, parseVersion };
