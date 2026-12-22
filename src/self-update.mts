@@ -13,7 +13,7 @@ type UpdateCheck =
   | { state: 'dirty'; head: string; target: string; files: string[] }
   | { state: 'error'; error: string };
 
-interface UpdateResult { at: number; from: string; target: string; to: string; ok: boolean; error: string | null; transient: boolean; installed: boolean; noticed: boolean }
+interface UpdateResult { at: number; from: string; target: string; to: string; ok: boolean; error: string | null; transient: boolean; installed: boolean; rolledBack: boolean; noticed: boolean }
 
 interface Relaunch { exe: string; args: string[]; env: NodeJS.ProcessEnv }
 interface Tool { file: string; args: string[] }
@@ -23,6 +23,7 @@ type Spawner = (file: string, args: string[], opts: { cwd: string; env: NodeJS.P
 
 const RESULT_FILE = 'self-update.json';
 const JOB_FILE = 'self-update-job.json';
+const HEALTH_FILE = 'self-update-health.json';
 const BRANCH = 'main';
 const FAILURE_BACKOFF_MS = 30 * 60 * 1000;
 const NO_PROMPT = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
@@ -71,12 +72,16 @@ function parseResult(text: string): UpdateResult | null {
   let data: unknown;
   try { data = JSON.parse(text); } catch (_) { return null; }
   if (!isRecord(data)) return null;
-  const { at, from, target, to, ok, error, transient, installed, noticed } = data;
+  const { at, from, target, to, ok, error, transient, installed, rolledBack, noticed } = data;
   if (typeof at !== 'number' || typeof from !== 'string' || typeof to !== 'string' || typeof ok !== 'boolean') return null;
   return {
     at, from, to, ok, target: typeof target === 'string' ? target : to,
-    error: typeof error === 'string' ? error : null, transient: transient === true, installed: installed === true, noticed: noticed === true,
+    error: typeof error === 'string' ? error : null, transient: transient === true, installed: installed === true, rolledBack: rolledBack === true, noticed: noticed === true,
   };
+}
+
+function failedUpdateNotice(last: UpdateResult) {
+  return 'The last update of Notes failed: ' + (last.error || 'unknown error') + '.' + (last.rolledBack ? ' Notes went back to ' + shortSha(last.to) + '.' : '') + ' See self-update.log in the data folder.';
 }
 
 function defaultSpawn(file: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv }) {
@@ -110,6 +115,22 @@ class SelfUpdater {
     if (!this.gitDir) return;
     const head = await this.git(['rev-parse', 'HEAD'], this.root);
     this.running = head.ok ? head.stdout.trim() : null;
+  }
+
+  private jobTarget(): string | null {
+    let data: unknown;
+    try { data = JSON.parse(fs.readFileSync(path.join(this.dataDir, JOB_FILE), 'utf8')); } catch (_) { return null; }
+    return isRecord(data) && typeof data.target === 'string' ? data.target : null;
+  }
+
+  async reportHealthy(now = Date.now()) {
+    if (!this.running) await this.rememberRunning();
+    const head = this.running;
+    if (!head) return false;
+    const last = this.lastResult();
+    if (this.jobTarget() !== head && !(last && (last.target === head || last.to === head))) return false;
+    fs.writeFileSync(path.join(this.dataDir, HEALTH_FILE), JSON.stringify({ pid: process.pid, head, at: now }));
+    return true;
   }
 
   async check(): Promise<UpdateCheck> {
@@ -210,4 +231,4 @@ function describe(check: UpdateCheck, opts: { failed: boolean; auto: boolean }):
 }
 
 export type { UpdateCheck, UpdateResult, PackageManager };
-export { SelfUpdater, describe, parseResult, shortSha, cleanEnv, gitDirOf, inProgressOperation, installerFor, installersFor, RESULT_FILE, JOB_FILE, FAILURE_BACKOFF_MS };
+export { SelfUpdater, describe, parseResult, failedUpdateNotice, shortSha, cleanEnv, gitDirOf, inProgressOperation, installerFor, installersFor, RESULT_FILE, JOB_FILE, HEALTH_FILE, FAILURE_BACKOFF_MS };

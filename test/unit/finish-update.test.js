@@ -13,10 +13,11 @@ const HELPER = path.join(__dirname, '..', '..', 'scripts', 'finish-update.js');
 const { update, waitForExit, waitForIdle, processesUnder, readJob, installEnv } = require(HELPER);
 
 const repos = () => makeRepos('notes-finishupdate-');
-function fakeTool(dir, name, { fail } = {}) {
+function fakeTool(dir, name, { fail, failOn } = {}) {
   const log = path.join(dir, name + '-calls.txt');
   const script = path.join(dir, name + '.js');
-  fs.writeFileSync(script, 'require("fs").appendFileSync(' + JSON.stringify(log) + ', process.argv.slice(2).join(" ") + "|" + (process.env.NODE_ENV || "") + "\\n"); if (' + (fail ? 'true' : 'false') + ') { console.error("' + name + ' ERR! boom"); process.exitCode = 1; }');
+  const failing = fail ? 'true' : failOn ? 'process.argv.includes(' + JSON.stringify(failOn) + ')' : 'false';
+  fs.writeFileSync(script, 'require("fs").appendFileSync(' + JSON.stringify(log) + ', process.argv.slice(2).join(" ") + "|" + (process.env.NODE_ENV || "") + "\\n"); if (' + failing + ') { console.error("' + name + ' ERR! boom"); process.exitCode = 1; }');
   return { tool: { file: process.execPath, args: [script] }, calls: () => { try { return fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean); } catch (_) { return []; } } };
 }
 function fakeElectron(root, exe, { fail } = {}) {
@@ -38,8 +39,9 @@ const quiet = () => {};
 const logOf = (r) => { try { return fs.readFileSync(path.join(r.dataDir, 'self-update.log'), 'utf8'); } catch (_) { return ''; } };
 const resultOf = (r) => JSON.parse(fs.readFileSync(path.join(r.dataDir, 'self-update.json'), 'utf8'));
 const INSTALL = 'install --no-audit --no-fund --no-progress --loglevel=error|';
+const OFFLINE = 'install --no-audit --no-fund --no-progress --loglevel=error --prefer-offline|';
 const PNPM_INSTALL = 'install --frozen-lockfile --loglevel=error|';
-const fastEnv = () => Object.assign({}, process.env, { NOTES_UPDATE_EXIT_WAIT_MS: '300', NOTES_UPDATE_SETTLE_MS: '50', NOTES_UPDATE_LOCK_RETRY_MS: '50' });
+const fastEnv = () => Object.assign({}, process.env, { NOTES_UPDATE_EXIT_WAIT_MS: '300', NOTES_UPDATE_SETTLE_MS: '50', NOTES_UPDATE_LOCK_RETRY_MS: '50', NOTES_UPDATE_HEALTH_MS: '15000', NOTES_UPDATE_HEALTH_QUIET_MS: '300', NOTES_UPDATE_TEST: '1' });
 const waitingEnv = () => Object.assign(fastEnv(), { NOTES_UPDATE_EXIT_WAIT_MS: '20000' });
 const runHelper = (jobFile, opts) => promisify(execFile)(process.execPath, [HELPER, jobFile], Object.assign({ encoding: 'utf8', env: fastEnv() }, opts));
 const startMarker = (r, name) => ({ marker: path.join(r.base, name), args: ['-e', 'require("fs").writeFileSync(process.argv[1], process.cwd())', path.join(r.base, name)] });
@@ -110,7 +112,7 @@ test('update rolls the checkout back and restores the packages when npm install 
   assert.equal(res.to, r.first);
   assert.equal(sh(['rev-parse', 'HEAD'], r.checkout), r.first);
   assert.equal(fs.readFileSync(path.join(r.checkout, 'package-lock.json'), 'utf8'), '{"v":1}');
-  assert.equal(npm.calls().length, 2, 'install for the update, then install to restore the old packages');
+  assert.deepEqual(npm.calls(), [INSTALL, OFFLINE, INSTALL], 'install for the update, then --prefer-offline and a plain install to restore the old packages');
   assert.ok(lines.some((l) => /rolled the checkout back/.test(l)), lines.join('\n'));
   fs.writeFileSync(path.join(r.dataDir, 'self-update.json'), JSON.stringify(res));
   assert.equal(new SelfUpdater({ root: r.checkout, dataDir: r.dataDir, git: () => {} }).failedFor(target), true, 'the target is not retried on its own');
@@ -182,7 +184,7 @@ test('a failed pnpm install on the switch rolls back to the npm tree and restore
   assert.equal(fs.readFileSync(path.join(r.checkout, 'package-lock.json'), 'utf8'), '{"v":1}');
   assert.equal(fs.existsSync(path.join(r.checkout, 'pnpm-lock.yaml')), false);
   assert.equal(pnpm.calls().length, 1);
-  assert.deepEqual(npm.calls(), [INSTALL]);
+  assert.deepEqual(npm.calls(), [OFFLINE]);
 });
 
 test('the switch without pnpm rolls back, installs nothing and names pnpm', async () => {
@@ -349,21 +351,144 @@ test('readJob rejects a malformed job file', () => {
   assert.throws(() => readJob(file), /malformed/, 'a job without installers');
 });
 
-test('the helper run as a script waits for the pid, updates, writes the result, starts the app in the checkout and removes the job', async () => {
+function fakeApp(r, modes) {
+  const script = path.join(r.base, 'fake-notes.js');
+  const starts = path.join(r.base, 'starts.txt');
+  fs.writeFileSync(script, [
+    'const fs = require("fs");',
+    'const path = require("path");',
+    'const { execFileSync } = require("child_process");',
+    'const modes = ' + JSON.stringify(modes || {}) + ';',
+    'const head = execFileSync(' + JSON.stringify(git.file) + ', ["rev-parse", "HEAD"], { cwd: process.cwd(), env: Object.assign({}, process.env, ' + JSON.stringify(git.env || {}) + '), encoding: "utf8" }).trim();',
+    'const mode = modes[head] || modes.default || "healthy";',
+    'fs.appendFileSync(' + JSON.stringify(starts) + ', JSON.stringify({ pid: process.pid, head, mode, cwd: process.cwd() }) + "\\n");',
+    'const health = (h) => fs.writeFileSync(path.join(' + JSON.stringify(r.dataDir) + ', "self-update-health.json"), JSON.stringify({ pid: process.pid, head: h, at: Date.now() }));',
+    'if (mode === "healthy") { health(head); setTimeout(() => {}, 4000); }',
+    'if (mode === "flash") health(head);',
+    'if (mode === "wrong") { health("0".repeat(40)); setTimeout(() => {}, 4000); }',
+    'if (mode === "hang") setTimeout(() => {}, 60000);',
+    'if (mode === "dirty") fs.writeFileSync(path.join(process.cwd(), "a.txt"), "edited by the failed start");',
+  ].join('\n'));
+  return { args: [script], starts: () => { try { return fs.readFileSync(starts, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch (_) { return []; } } };
+}
+const isAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; } };
+
+async function runUpdate(r, target, modes, opts) {
+  const app = fakeApp(r, modes);
+  const waiter = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 100)'], { stdio: 'ignore' });
+  const jobFile = path.join(r.dataDir, 'self-update-job.json');
+  fs.writeFileSync(jobFile, JSON.stringify(job(r, Object.assign({ pid: waiter.pid, target, args: app.args }, (opts && opts.job) || {}))));
+  assert.equal((await runHelper(jobFile, { cwd: r.base, env: Object.assign(waitingEnv(), (opts && opts.env) || {}) })).stdout, '');
+  return Object.assign(app, { jobFile });
+}
+
+test('the helper run as a script waits for the pid, updates, writes the result, starts the app in the checkout, keeps a clean start and removes the job', async () => {
   const r = repos();
   const target = commitIn(r.upstream, 'a.txt', 'a');
-  const { marker, args } = startMarker(r, 'started.txt');
-  const waiter = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300)'], { stdio: 'ignore' });
-  const jobFile = path.join(r.dataDir, 'self-update-job.json');
-  fs.writeFileSync(jobFile, JSON.stringify(job(r, { pid: waiter.pid, target, args })));
-  assert.equal((await runHelper(jobFile, { cwd: r.base, env: waitingEnv() })).stdout, '');
+  const app = await runUpdate(r, target, {});
   assert.equal(resultOf(r).ok, true, resultOf(r).error);
   assert.equal(resultOf(r).to, target);
+  assert.equal(resultOf(r).rolledBack, undefined);
   assert.equal(sh(['rev-parse', 'HEAD'], r.checkout), target);
-  assert.ok(await waitForFile(marker));
-  assert.equal(fs.realpathSync(fs.readFileSync(marker, 'utf8')), fs.realpathSync(r.checkout), 'the app starts in the checkout; macOS reports /var temp folders as /private/var');
-  assert.equal(fs.existsSync(jobFile), false);
-  assert.match(logOf(r), /waiting for pid \d+[\s\S]*checkout at [0-9a-f]{7}[\s\S]*started /);
+  const starts = app.starts();
+  assert.equal(starts.length, 1, 'started once');
+  assert.equal(starts[0].head, target);
+  assert.equal(fs.realpathSync(starts[0].cwd), fs.realpathSync(r.checkout), 'the app starts in the checkout; macOS reports /var temp folders as /private/var');
+  assert.equal(fs.existsSync(app.jobFile), false);
+  assert.match(logOf(r), /waiting for pid \d+[\s\S]*checkout at [0-9a-f]{7}[\s\S]*started [\s\S]*Notes started cleanly on [0-9a-f]{7}/);
+});
+
+const rolledBackTo = (r, target, reason) => {
+  const res = resultOf(r);
+  assert.equal(res.ok, false);
+  assert.equal(res.transient, false);
+  assert.equal(res.rolledBack, true);
+  assert.equal(res.target, target);
+  assert.equal(res.to, r.first);
+  assert.match(res.error, reason);
+  assert.equal(sh(['rev-parse', 'HEAD'], r.checkout), r.first);
+};
+
+test('a new version that quits at once is rolled back, its packages restored, and the old version started', async () => {
+  const r = repos();
+  const target = commitIn(r.upstream, 'package-lock.json', '{"v":2}', 'deps');
+  const npm = fakeTool(r.base, 'npm');
+  const app = await runUpdate(r, target, { [target]: 'exit' }, { job: { installers: using({ npm: npm.tool }) } });
+  rolledBackTo(r, target, /^the new version did not start: Notes quit before it finished starting$/);
+  assert.equal(fs.readFileSync(path.join(r.checkout, 'package-lock.json'), 'utf8'), '{"v":1}');
+  assert.deepEqual(npm.calls(), [INSTALL, OFFLINE], 'install for the update, then the restore, offline first');
+  assert.deepEqual(app.starts().map((s) => [s.head, s.mode]), [[target, 'exit'], [r.first, 'healthy']]);
+});
+
+test('a new version that hangs without starting is ended and rolled back', async () => {
+  const r = repos();
+  const target = commitIn(r.upstream, 'a.txt', 'a');
+  const app = await runUpdate(r, target, { [target]: 'hang' }, { env: { NOTES_UPDATE_HEALTH_MS: '2000' } });
+  rolledBackTo(r, target, /did not start: Notes did not finish starting within 2 seconds/);
+  const [hung, old] = app.starts();
+  assert.equal(hung.mode, 'hang');
+  assert.equal(isAlive(hung.pid), false, 'the hung process was ended');
+  assert.equal(old.head, r.first);
+});
+
+test('a new version that quits right after it reports a clean start is rolled back', async () => {
+  const r = repos();
+  const target = commitIn(r.upstream, 'a.txt', 'a');
+  const app = await runUpdate(r, target, { [target]: 'flash' }, { env: { NOTES_UPDATE_HEALTH_QUIET_MS: '1500' } });
+  rolledBackTo(r, target, /did not start: Notes quit right after it started/);
+  assert.deepEqual(app.starts().map((s) => s.head), [target, r.first]);
+});
+
+test('a clean-start file that names another commit counts as a failed start', async () => {
+  const r = repos();
+  const target = commitIn(r.upstream, 'a.txt', 'a');
+  const app = await runUpdate(r, target, { [target]: 'wrong' });
+  rolledBackTo(r, target, new RegExp('did not start: Notes started 0000000 instead of ' + target.slice(0, 7)));
+  assert.equal(isAlive(app.starts()[0].pid), false, 'the wrong start was ended');
+});
+
+test('when the old version fails its check too, there is no second roll back and the result names both failures', async () => {
+  const r = repos();
+  const target = commitIn(r.upstream, 'a.txt', 'a');
+  const app = await runUpdate(r, target, { default: 'exit' });
+  rolledBackTo(r, target, /^the new version did not start: Notes quit before it finished starting; the old version did not start either: Notes quit before it finished starting$/);
+  assert.deepEqual(app.starts().map((s) => s.head), [target, r.first], 'one start of each version');
+  assert.equal(logOf(r).match(/rolled the checkout back/g).length, 1);
+});
+
+test('a roll back that git refuses leaves both errors in the result and still starts the app', async () => {
+  const r = repos();
+  const target = commitIn(r.upstream, 'a.txt', 'a');
+  const app = await runUpdate(r, target, { [target]: 'dirty' });
+  const res = resultOf(r);
+  assert.equal(res.ok, false);
+  assert.equal(res.rolledBack, false);
+  assert.equal(res.to, target);
+  assert.match(res.error, /^the new version did not start: Notes quit before it finished starting; roll back failed: .+; Notes did not start either: /);
+  assert.equal(sh(['rev-parse', 'HEAD'], r.checkout), target);
+  assert.equal(fs.readFileSync(path.join(r.checkout, 'a.txt'), 'utf8'), 'edited by the failed start', 'the edit is left alone');
+  assert.deepEqual(app.starts().map((s) => s.head), [target, target], 'the app is started again');
+});
+
+test('the restore after a failed start runs a plain install when the --prefer-offline install fails', async () => {
+  const r = repos();
+  const target = commitIn(r.upstream, 'package-lock.json', '{"v":2}', 'deps');
+  const npm = fakeTool(r.base, 'npm', { failOn: '--prefer-offline' });
+  await runUpdate(r, target, { [target]: 'exit' }, { job: { installers: using({ npm: npm.tool }) } });
+  rolledBackTo(r, target, /^the new version did not start: Notes quit before it finished starting$/);
+  assert.deepEqual(npm.calls(), [INSTALL, OFFLINE, INSTALL]);
+  assert.match(logOf(r), /npm install --prefer-offline failed, installing again[\s\S]*restored the packages of/);
+});
+
+test('in test mode the helper refuses a checkout outside the temp folder and touches nothing', async () => {
+  const r = repos();
+  const outside = path.resolve(__dirname, '..', '..');
+  const jobFile = path.join(r.dataDir, 'self-update-job.json');
+  fs.writeFileSync(jobFile, JSON.stringify(job(r, { root: outside, target: 'x' })));
+  await assert.rejects(runHelper(jobFile, { cwd: r.base }), (err) => err.code === 2);
+  assert.match(logOf(r), /refusing a test job whose checkout is outside the temp folder/);
+  assert.equal(fs.existsSync(path.join(r.dataDir, 'self-update.json')), false);
+  assert.equal(fs.existsSync(jobFile), true);
 });
 
 test('the helper starts the app again even when the update itself throws', async () => {
