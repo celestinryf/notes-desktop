@@ -274,7 +274,7 @@ async function twoComputers() {
     await sync.configure({ gitEnabled: true, gitRemote: bare });
     return { tree, sync };
   };
-  return { one: await make('one'), two: await make('two') };
+  return { one: await make('one'), two: await make('two'), bare };
 }
 
 test('a picture committed and pushed on one computer arrives in the other notes folder after a sync', { skip: !gitAvailable && 'git not installed' }, async () => {
@@ -318,6 +318,311 @@ test('the history versions list gives no row for a picture, and keeps the note r
   assert.deepEqual(version.files.filter((f) => !isPicturePath(f.path)).map((f) => f.path), ['Note.md']);
   for (const p of ['a.png', 'Trip/IMG_0001.JPG', 'x.jpeg', 'x.gif', 'x.webp', 'x.bmp', 'x.ico', 'x.avif']) assert.equal(isPicturePath(p), true, p);
   for (const p of ['Note.md', 'png', 'Trip/png.md', 'x.mdlock', 'x.png.md']) assert.equal(isPicturePath(p), false, p);
+});
+
+test('a case-only rename of a note or a folder is committed under the new name', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const tree = tmpDir('notes-git-case-');
+  const sync = new GitSync(tmp(), { debounceMs: 10, workTree: () => tree });
+  await sync.configure({ gitEnabled: true, gitRemote: '' });
+  fs.mkdirSync(path.join(tree, 'folder'));
+  fs.writeFileSync(path.join(tree, 'note.md'), 'note\n');
+  fs.writeFileSync(path.join(tree, 'folder', 'inside.md'), 'inside\n');
+  fs.writeFileSync(path.join(tree, 'same.md'), 'same\n');
+  assert.deepEqual(await sync.commit(), { ok: true });
+  fs.renameSync(path.join(tree, 'note.md'), path.join(tree, 'Note.md'));
+  fs.renameSync(path.join(tree, 'folder'), path.join(tree, 'Folder'));
+  assert.deepEqual(await sync.commit(), { ok: true });
+  assert.deepEqual(committed(sync), ['Folder/inside.md', 'Note.md', 'same.md']);
+  assert.deepEqual(await sync.commit(), { ok: true, nothingToCommit: true });
+});
+
+async function syncedComputers(files) {
+  const { one, two, bare } = await twoComputers();
+  const withFiles = (c) => Object.assign(c, { files: () => fs.readdirSync(c.tree, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.relative(c.tree, path.join(e.parentPath, e.name)).split(path.sep).join('/')).sort() });
+  const a = withFiles(one), b = withFiles(two);
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(a.tree, rel)), { recursive: true });
+    fs.writeFileSync(path.join(a.tree, rel), text);
+  }
+  for (const c of [a, b]) assert.equal((await c.sync.sync()).ok, true);
+  assert.deepEqual(b.files(), Object.keys(files).sort());
+  return { a, b, head: () => git(bare, ['rev-parse', 'main']) };
+}
+
+test('a case-only rename on one computer reaches the other', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b } = await syncedComputers({ 'case.md': 'case\n' });
+  fs.renameSync(path.join(a.tree, 'case.md'), path.join(a.tree, 'Case.md'));
+  for (const c of [a, b]) assert.equal((await c.sync.sync()).ok, true);
+  assert.deepEqual(b.files(), ['Case.md']);
+  assert.equal(fs.readFileSync(path.join(b.tree, 'Case.md'), 'utf8'), 'case\n');
+});
+
+test('a case-only folder rename reaches the other computer and later syncs do not undo it', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b, head } = await syncedComputers({ 'outer/inner/One.md': 'one\n', 'outer/inner/Two.md': 'two\n' });
+  fs.renameSync(path.join(a.tree, 'outer', 'inner'), path.join(a.tree, 'outer', 'Inner'));
+  fs.renameSync(path.join(a.tree, 'outer'), path.join(a.tree, 'Outer'));
+  for (const c of [a, b]) assert.equal((await c.sync.sync()).ok, true);
+  const renamed = head();
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  assert.equal(head(), renamed, 'nothing renames it back');
+  for (const c of [a, b]) assert.deepEqual(c.files(), ['Outer/Inner/One.md', 'Outer/Inner/Two.md']);
+  assert.equal(fs.readFileSync(path.join(b.tree, 'Outer', 'Inner', 'One.md'), 'utf8'), 'one\n');
+});
+
+test('a folder renamed together with its only note keeps its new name', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b } = await syncedComputers({ 'folder/Old.md': 'text\n' });
+  fs.renameSync(path.join(a.tree, 'folder'), path.join(a.tree, 'Folder'));
+  fs.renameSync(path.join(a.tree, 'Folder', 'Old.md'), path.join(a.tree, 'Folder', 'New.md'));
+  for (const c of [a, b, a, b]) assert.equal((await c.sync.sync()).ok, true);
+  for (const c of [a, b]) assert.deepEqual(c.files(), ['Folder/New.md']);
+});
+
+test('a folder renamed on one computer and its note on the other end as one name', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b } = await syncedComputers({ 'folder/one.md': 'one\n' });
+  fs.renameSync(path.join(a.tree, 'folder'), path.join(a.tree, 'FOLDER'));
+  fs.renameSync(path.join(b.tree, 'folder', 'one.md'), path.join(b.tree, 'folder', 'ONE.md'));
+  for (const c of [a, b, a, b, a, b]) assert.equal((await c.sync.sync()).ok, true);
+  assert.deepEqual(a.files(), b.files());
+  for (const c of [a, b]) assert.deepEqual(committed(c.sync), c.files());
+});
+
+const IGNORES_CASE = process.platform === 'win32' || process.platform === 'darwin';
+for (const edited of [false, true]) {
+  test('a note ' + (edited ? 'renamed and rewritten on one computer and edited on the other' : 'renamed two ways') + ' ends as one name without losing text', { skip: !gitAvailable && 'git not installed' }, async () => {
+    const { a, b, head } = await syncedComputers({ 'note.md': 'start\n' });
+    fs.renameSync(path.join(a.tree, 'note.md'), path.join(a.tree, 'Note.md'));
+    if (edited) {
+      fs.writeFileSync(path.join(a.tree, 'Note.md'), 'a new text from A\n');
+      fs.writeFileSync(path.join(b.tree, 'note.md'), 'start\nand B\n');
+    } else fs.renameSync(path.join(b.tree, 'note.md'), path.join(b.tree, 'NOTE.md'));
+    for (const c of [a, b, a, b, a, b]) assert.equal((await c.sync.sync()).ok, true);
+    const settled = head();
+    for (const c of [a, b]) assert.equal((await c.sync.sync()).ok, true);
+    assert.equal(head(), settled, 'the syncs settle');
+    assert.deepEqual(a.files(), b.files());
+    const texts = a.files().map((f) => fs.readFileSync(path.join(a.tree, f), 'utf8')).sort();
+    assert.deepEqual(texts, edited ? ['a new text from A\n', 'start\nand B\n'] : ['start\n']);
+  });
+}
+
+test('a folder rename carries notes with capital extensions', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a } = await syncedComputers({ 'folder/a.md': 'a\n' });
+  fs.writeFileSync(path.join(a.tree, 'folder', 'README.MD'), 'read me\n');
+  git(a.tree, ['--git-dir', a.sync.gitDir, '--work-tree', a.tree, 'add', 'folder/README.MD']);
+  git(a.sync.dir, ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '-m', 'track it']);
+  fs.renameSync(path.join(a.tree, 'folder'), path.join(a.tree, 'Folder'));
+  assert.deepEqual(await a.sync.commit(), { ok: true });
+  const names = committed(a.sync);
+  assert.ok(names.includes('Folder/a.md') && names.every((n) => n.startsWith('Folder/')), names.join(', '));
+});
+
+test('a picture that grew over the cap and was renamed by capitals only keeps its committed version', { skip: !gitAvailable ? 'git not installed' : !IGNORES_CASE && 'needs a disk that ignores case' }, async () => {
+  const { a, b } = await syncedComputers({ 'photo.png': 'small\n' });
+  fs.writeFileSync(path.join(a.tree, 'photo.png'), Buffer.alloc(MAX_PICTURE_BYTES + 1, 8));
+  fs.renameSync(path.join(a.tree, 'photo.png'), path.join(a.tree, 'Photo.png'));
+  for (const c of [a, b]) assert.equal((await c.sync.sync()).ok, true);
+  assert.deepEqual(committed(a.sync), ['Photo.png']);
+  assert.deepEqual(b.files(), ['Photo.png']);
+  assert.equal(fs.readFileSync(path.join(b.tree, 'Photo.png'), 'utf8'), 'small\n');
+});
+
+const needsIgnoredCase = { skip: !gitAvailable ? 'git not installed' : !IGNORES_CASE && 'needs a disk that ignores case' };
+
+test('a picture over the cap does not hold back a case-only rename of its folder', needsIgnoredCase, async () => {
+  const { a, b } = await syncedComputers({ 'folder/a.md': 'a\n', 'folder/photo.png': 'small\n' });
+  fs.writeFileSync(path.join(a.tree, 'folder', 'photo.png'), Buffer.alloc(MAX_PICTURE_BYTES + 1, 8));
+  fs.renameSync(path.join(a.tree, 'folder'), path.join(a.tree, 'Folder'));
+  for (const c of [a, b]) assert.equal((await c.sync.sync()).ok, true);
+  assert.deepEqual(committed(a.sync), ['Folder/a.md', 'Folder/photo.png']);
+  assert.deepEqual(b.files(), ['Folder/a.md', 'Folder/photo.png']);
+  assert.equal(fs.readFileSync(path.join(b.tree, 'Folder', 'photo.png'), 'utf8'), 'small\n');
+});
+
+test('a tracked note that is now ignored stays in history through a case-only rename', needsIgnoredCase, async () => {
+  const { a } = await syncedComputers({ 'note.md': 'one\n' });
+  fs.writeFileSync(path.join(a.tree, '.gitignore'), 'note.md\nNote.md\n');
+  fs.renameSync(path.join(a.tree, 'note.md'), path.join(a.tree, 'Note.md'));
+  fs.writeFileSync(path.join(a.tree, 'Note.md'), 'two\n');
+  assert.deepEqual(await a.sync.commit(), { ok: true });
+  assert.deepEqual(committed(a.sync), ['Note.md']);
+  assert.equal(git(a.sync.dir, ['show', 'HEAD:Note.md']), 'two');
+});
+
+test('a note renamed two ways with the same line edited keeps both texts and no conflict marks', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const lines = (word) => 'one\ntwo\nthree\n' + word + '\nfive\nsix\nseven\n';
+  const { a, b } = await syncedComputers({ 'note.md': lines('four') });
+  for (const [c, name, word] of [[a, 'Note.md', 'from A'], [b, 'NOTE.md', 'from B']]) {
+    fs.renameSync(path.join(c.tree, 'note.md'), path.join(c.tree, name));
+    fs.writeFileSync(path.join(c.tree, name), lines(word));
+  }
+  assert.equal((await a.sync.sync()).ok, true);
+  const merged = await b.sync.sync();
+  assert.equal(merged.ok, true);
+  for (const c of [a, b, a, b]) assert.equal((await c.sync.sync()).ok, true);
+  assert.deepEqual(a.files(), b.files());
+  assert.equal(b.files().length, 2);
+  assert.equal(fs.readFileSync(path.join(b.tree, 'NOTE.md'), 'utf8'), lines('from B'));
+  const copy = b.files().find((f) => f.includes('(conflict '));
+  assert.equal(fs.readFileSync(path.join(b.tree, copy), 'utf8'), lines('from A'));
+});
+
+test('two new notes of one name in a folder renamed two ways are both kept', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b } = await syncedComputers({ 'folder/one.md': 'one\n' });
+  for (const [c, name] of [[a, 'FOLDER'], [b, 'Folder']]) {
+    fs.renameSync(path.join(c.tree, 'folder'), path.join(c.tree, name));
+    fs.writeFileSync(path.join(c.tree, name, 'new.md'), 'from ' + name + '\n');
+  }
+  for (const c of [a, b, a, b]) assert.equal((await c.sync.sync()).ok, true);
+  assert.deepEqual(a.files(), b.files());
+  assert.equal(b.files().length, 3);
+  assert.equal(fs.readFileSync(path.join(b.tree, 'Folder', 'new.md'), 'utf8'), 'from Folder\n');
+  const copy = b.files().find((f) => f.includes('(conflict '));
+  assert.equal(fs.readFileSync(path.join(b.tree, copy), 'utf8'), 'from FOLDER\n');
+});
+
+test('a note moved into a renamed folder never replaces the one already there', { skip: !gitAvailable ? 'git not installed' : IGNORES_CASE && 'needs a disk that respects case' }, async () => {
+  const { a, b } = await syncedComputers({ 'folder/Note.md': 'upper\n', 'folder/note.md': 'lower\n' });
+  fs.writeFileSync(path.join(a.tree, 'folder', 'note.md'), 'lower\nedited on A\n');
+  fs.renameSync(path.join(b.tree, 'folder'), path.join(b.tree, 'Folder'));
+  fs.writeFileSync(path.join(b.tree, 'Folder', 'note.md'), 'a new text from B\n');
+  for (const c of [a, b, a, b]) assert.equal((await c.sync.sync()).ok, true);
+  assert.deepEqual(a.files(), b.files());
+  assert.equal(fs.readFileSync(path.join(b.tree, 'Folder', 'note.md'), 'utf8'), 'a new text from B\n');
+  const texts = b.files().map((f) => fs.readFileSync(path.join(b.tree, f), 'utf8')).sort();
+  assert.deepEqual(texts, ['a new text from B\n', 'lower\nedited on A\n', 'upper\n']);
+});
+
+test('a new note that git moves beside another spelling is kept', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b } = await syncedComputers({ 'new/Note.md': 'the first note\n', 'old/a.md': 'a\n' });
+  fs.renameSync(path.join(a.tree, 'old', 'a.md'), path.join(a.tree, 'new', 'a.md'));
+  fs.writeFileSync(path.join(b.tree, 'old', 'note.md'), 'an unrelated note\n');
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  assert.deepEqual(a.files(), b.files());
+  const texts = a.files().map((f) => fs.readFileSync(path.join(a.tree, f), 'utf8')).sort();
+  assert.deepEqual(texts, ['a\n', 'an unrelated note\n', 'the first note\n']);
+});
+
+for (const mergedOn of ['the editing computer', 'the moving computer']) {
+  test("a draft that takes over a note's name keeps the edits made to both elsewhere, merged on " + mergedOn, { skip: !gitAvailable && 'git not installed' }, async () => {
+    const lines = (word) => [1, 2, 3, 4, 5, 6].map((n) => word + ' ' + n + '\n').join('');
+    const { a, b } = await syncedComputers({ 'draft.md': lines('draft'), 'note.md': lines('note') });
+    fs.rmSync(path.join(b.tree, 'note.md'));
+    fs.renameSync(path.join(b.tree, 'draft.md'), path.join(b.tree, 'Note.md'));
+    fs.writeFileSync(path.join(a.tree, 'note.md'), lines('note') + 'note edited\n');
+    fs.writeFileSync(path.join(a.tree, 'draft.md'), lines('draft') + 'draft edited\n');
+    const order = mergedOn === 'the editing computer' ? [b, a] : [a, b];
+    for (const c of order.concat(order)) assert.equal((await c.sync.sync()).ok, true);
+    assert.deepEqual(a.files(), b.files());
+    const text = a.files().map((f) => fs.readFileSync(path.join(a.tree, f), 'utf8')).join('');
+    assert.match(text, /note edited/);
+    assert.match(text, /draft edited/);
+  });
+}
+
+test('deleting one of two spellings of a note elsewhere keeps the other one here', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, head } = await syncedComputers({ 'Note.md': 'text\n', 'Start.md': 'start\n' });
+  const bare = git(a.sync.dir, ['remote', 'get-url', 'origin']);
+  const elsewhere = (notes) => {
+    const entries = Object.entries(notes).map(([rel, text]) => '100644 blob ' + execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: bare, input: text, encoding: 'utf8' }).trim() + '\t' + rel + '\n');
+    const tree = execFileSync('git', ['mktree'], { cwd: bare, input: entries.join(''), encoding: 'utf8' }).trim();
+    const commit = git(bare, ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit-tree', tree, '-p', head(), '-m', 'elsewhere']);
+    git(bare, ['update-ref', 'refs/heads/main', commit]);
+  };
+  elsewhere({ 'Start.md': 'start\n', 'NOTE.md': 'text\n', 'Note.md': 'text\n' });
+  assert.equal((await a.sync.sync()).ok, true);
+  elsewhere({ 'Start.md': 'start\n', 'Note.md': 'text\n' });
+  for (let i = 0; i < 2; i++) assert.equal((await a.sync.sync()).ok, true);
+  assert.deepEqual(a.files(), ['Note.md', 'Start.md']);
+  assert.equal(fs.readFileSync(path.join(a.tree, 'Note.md'), 'utf8'), 'text\n');
+  assert.deepEqual(committed(a.sync), ['Note.md', 'Start.md']);
+  elsewhere({ 'Start.md': 'start\n', 'NOTE.md': 'text\n', 'Note.md': 'text\n' });
+  assert.equal((await a.sync.sync()).ok, true);
+  elsewhere({ 'Start.md': 'start\n', 'note.md': 'text\n' });
+  for (let i = 0; i < 2; i++) assert.equal((await a.sync.sync()).ok, true);
+  assert.deepEqual(a.files(), ['Start.md', 'note.md']);
+  assert.equal(fs.readFileSync(path.join(a.tree, 'note.md'), 'utf8'), 'text\n');
+});
+
+const FOLDER_CASES = [
+  { skip: needsIgnoredCase.skip, name: 'one folder made with different capitals on two computers settles on one name', start: { 'Start.md': 'start\n' }, onA: { 'Folder/a.md': 'a\n' }, onB: { 'folder/b.md': 'b\n' }, ends: ['Start.md', 'folder/a.md', 'folder/b.md'] },
+  { name: 'a folder renamed two ways with a new note settles on one name', start: { 'folder/one.md': 'one\n' }, renameOnA: 'FOLDER', renameOnB: 'Folder', onA: { 'FOLDER/new.md': 'new\n' }, onB: {}, ends: ['Folder/new.md', 'Folder/one.md'] },
+  { name: 'a folder renamed on one computer keeps the new name when the other added a note', start: { 'folder/one.md': 'one\n' }, renameOnA: 'Folder', onA: {}, onB: { 'folder/new.md': 'new\n' }, ends: ['Folder/new.md', 'Folder/one.md'] },
+];
+for (const { skip = !gitAvailable && 'git not installed', name, start, renameOnA, renameOnB, onA, onB, ends } of FOLDER_CASES) {
+  test(name, { skip }, async () => {
+    const { a, b, head } = await syncedComputers(start);
+    for (const [c, renamed, files] of [[a, renameOnA, onA], [b, renameOnB, onB]]) {
+      if (renamed) fs.renameSync(path.join(c.tree, 'folder'), path.join(c.tree, renamed));
+      for (const [rel, text] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(c.tree, rel)), { recursive: true });
+        fs.writeFileSync(path.join(c.tree, rel), text);
+      }
+    }
+    for (const c of [a, b, a, b, a, b]) assert.equal((await c.sync.sync()).ok, true);
+    const settled = head();
+    for (const c of [a, b]) assert.equal((await c.sync.sync()).ok, true);
+    assert.equal(head(), settled, 'the syncs settle');
+    for (const c of [a, b]) assert.deepEqual(c.files(), ends);
+  });
+}
+
+test('a folder that cannot be renamed yet fails the sync, and the next one finishes', { skip: !gitAvailable && 'git not installed' }, async (t) => {
+  const { a, b } = await syncedComputers({ 'folder/Note.md': 'note\n' });
+  fs.renameSync(path.join(a.tree, 'folder'), path.join(a.tree, 'Folder'));
+  assert.equal((await a.sync.sync()).ok, true);
+  const rename = fs.renameSync;
+  const locked = t.mock.method(fs, 'renameSync', (from, to) => { if (String(to).includes('Folder')) throw new Error('EPERM: locked'); return rename(from, to); });
+  const failed = await b.sync.sync();
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /locked/);
+  assert.equal(fs.readFileSync(path.join(b.tree, 'folder', 'Note.md'), 'utf8'), 'note\n');
+  locked.mock.restore();
+  assert.equal((await b.sync.sync()).ok, true);
+  assert.deepEqual(b.files(), ['Folder/Note.md']);
+});
+
+test('a case-only rename outside ASCII leaves one name', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a } = await syncedComputers({ 'école.md': 'school\n' });
+  fs.renameSync(path.join(a.tree, 'école.md'), path.join(a.tree, 'École.md'));
+  assert.deepEqual(await a.sync.commit(), { ok: true });
+  assert.deepEqual(committed(a.sync), ['École.md']);
+});
+
+test('a note that replaces a folder of the same name is committed', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a } = await syncedComputers({ 'Plan.md/a.md': 'inside\n' });
+  fs.rmSync(path.join(a.tree, 'Plan.md'), { recursive: true });
+  fs.writeFileSync(path.join(a.tree, 'Plan.md'), 'a note now\n');
+  assert.deepEqual(await a.sync.commit(), { ok: true });
+  assert.deepEqual(committed(a.sync), ['Plan.md']);
+});
+
+test('a case-only rename is committed when the old name was staged but never committed', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const tree = tmpDir('notes-git-staged-');
+  const sync = new GitSync(tmp(), { debounceMs: 10, workTree: () => tree });
+  await sync.configure({ gitEnabled: true, gitRemote: '' });
+  fs.writeFileSync(path.join(tree, 'note.md'), 'one\n');
+  assert.deepEqual(await sync.commit(), { ok: true });
+  fs.writeFileSync(path.join(tree, 'note.md'), 'one\ntwo\n');
+  git(tree, ['--git-dir', sync.gitDir, '--work-tree', tree, 'add', 'note.md']);
+  fs.renameSync(path.join(tree, 'note.md'), path.join(tree, 'Note.md'));
+  fs.writeFileSync(path.join(tree, 'Note.md'), 'one\ntwo\nthree\n');
+  assert.deepEqual(await sync.commit(), { ok: true });
+  assert.deepEqual(committed(sync), ['Note.md']);
+  assert.equal(git(sync.dir, ['show', 'HEAD:Note.md']), 'one\ntwo\nthree');
+});
+
+test('a commit fails and the next one works when git cannot list the new files', { skip: !gitAvailable && 'git not installed' }, async (t) => {
+  const tree = tmpDir('notes-git-unlisted-');
+  const sync = new GitSync(tmp(), { debounceMs: 10, workTree: () => tree });
+  await sync.configure({ gitEnabled: true, gitRemote: '' });
+  fs.writeFileSync(path.join(tree, 'note.md'), 'note\n');
+  const inTree = sync._inTree.bind(sync);
+  const broken = t.mock.method(sync, '_inTree', async (at, args, ...rest) => (args.includes('--others') ? { ok: false, code: 1, stdout: '', stderr: 'boom', error: 'boom' } : inTree(at, args, ...rest)));
+  assert.deepEqual(await sync.commit(), { ok: false, error: 'boom' });
+  assert.equal(sync.status().commits, 0);
+  broken.mock.restore();
+  assert.deepEqual(await sync.commit(), { ok: true });
+  assert.deepEqual(committed(sync), ['note.md']);
 });
 
 test('files outside the notes folder keep their history by id at .linked, and a problem with them never blocks the notes folder', { skip: !gitAvailable && 'git not installed' }, async () => {

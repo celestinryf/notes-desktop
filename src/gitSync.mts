@@ -4,6 +4,7 @@ import { run, runBytes, spawnGit, AUTHOR } from './git-run.mts';
 import type { GitRun } from './git-run.mts';
 import { pullInto } from './git-pull.mts';
 import type { PullResult } from './git-pull.mts';
+import { sameEntry } from './same-entry.mts';
 import { MAX_TEXT_BYTES, NOTE_FILE_EXT, IMAGE_EXT, extOf, isRecord, isAuthFailure } from './shared/helpers.mts';
 import { VersionClock, DEFAULT_TIMING, uniformTiming } from './version-timing.mts';
 import type { VersionTiming } from './version-timing.mts';
@@ -161,6 +162,23 @@ class GitSync {
     return this._inTree(tree, ['rm', '--cached', '-q', '--ignore-unmatch', '--pathspec-from-file=-', '--pathspec-file-nul'], 120000, rels.map((rel) => ':(icase,literal)' + rel).join('\0'));
   }
 
+  async _respellIndex(tree: string) {
+    const list = (args: string[]) => this._inTree(tree, args.concat('-z', '--', '.', ':(exclude)' + LINKED_DIR), 120000);
+    const untracked = await list(['-c', 'core.ignorecase=false', 'ls-files', '--others']);
+    if (!untracked.ok) return untracked;
+    const onDisk = new Map(untracked.stdout.split('\0').filter(Boolean).map((rel) => [rel.toLowerCase(), rel]));
+    if (!onDisk.size) return untracked;
+    const tracked = await list(['ls-files', '-s']);
+    if (!tracked.ok) return tracked;
+    const moves = tracked.stdout.split('\0').filter(Boolean).flatMap((entry) => {
+      const tab = entry.indexOf('\t');
+      const old = entry.slice(tab + 1);
+      const now = onDisk.get(old.toLowerCase());
+      return now && sameEntry(path.join(tree, old), path.join(tree, now)) ? ['0 ' + '0'.repeat(40) + '\t' + old + '\0', entry.slice(0, tab) + '\t' + now + '\0'] : [];
+    });
+    return moves.length ? this._inTree(tree, ['update-index', '-z', '--index-info'], 120000, moves.join('')) : tracked;
+  }
+
   _treeExclude() {
     const file = path.join(this.dir, '.notes-tree-exclude');
     let have = '';
@@ -200,6 +218,8 @@ class GitSync {
     if (tree) {
       const cleared = await this._unstage(tree, ['notes.json'].concat(this._keptOutOf(tree)));
       if (!cleared.ok) return cleared;
+      const respelled = await this._respellIndex(tree);
+      if (!respelled.ok) return respelled;
       const big = await this._picturesOverCap(tree);
       if (!Array.isArray(big)) return big;
       const added = await this._addTree(tree, big);
