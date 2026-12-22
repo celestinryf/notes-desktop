@@ -147,7 +147,7 @@ test('with nothing installed, each platform reports no TeX and the places it loo
 
 test('no TeX anywhere is reported with the places looked at', async () => {
   const empty = tmpDir('notes-tex-none-');
-  const found = await detectTex(env({ PATH: empty }));
+  const found = await detectTex(env({ PATH: empty }), runQuietly, hostAt(process.platform));
   assert.equal(found.install, null);
   assert.equal(found.problem, null);
   assert.ok(found.looked.includes(empty));
