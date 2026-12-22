@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const http = require('http');
-const { GitSync } = require('../../src/gitSync.mts');
+const { GitSync, MAX_PICTURE_BYTES, isPicturePath } = require('../../src/gitSync.mts');
 
 let gitAvailable = true;
 try { execFileSync('git', ['--version'], { stdio: 'ignore' }); } catch (_) { gitAvailable = false; }
@@ -209,9 +209,9 @@ test('history of the notes folder survives a nested repository, a stale lock and
     fs.writeFileSync(path.join(tree, nested, 'inside.md'), 'their repo\n');
   }
   fs.writeFileSync(path.join(tree, 'case.md'), 'case one\n');
-  fs.writeFileSync(path.join(tree, 'photo.png'), Buffer.alloc(64));
+  fs.writeFileSync(path.join(tree, 'data.bin'), Buffer.alloc(64));
   assert.deepEqual(await sync.commit(), { ok: true });
-  assert.equal(git(sync.dir, ['ls-tree', '-r', '--name-only', 'HEAD']), 'case.md', 'the image and the nested repository stay out');
+  assert.equal(git(sync.dir, ['ls-tree', '-r', '--name-only', 'HEAD']), 'case.md', 'other files and the nested repository stay out');
   fs.writeFileSync(path.join(sync.gitDir, 'index.lock'), '');
   const old = new Date(Date.now() - 60000);
   fs.utimesSync(path.join(sync.gitDir, 'index.lock'), old, old);
@@ -220,6 +220,104 @@ test('history of the notes folder survives a nested repository, a stale lock and
   assert.deepEqual(await sync.commit(), { ok: true }, 'a stale index.lock does not block the commit');
   const commits = await sync.fileHistory('Case.md', 10);
   assert.equal(commits.length, 2, 'a case-only rename keeps the history');
+});
+
+const picture = (seed) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]), Buffer.alloc(256, seed)]);
+const committed = (sync) => git(sync.dir, ['-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', 'HEAD']).split('\n').filter(Boolean).sort();
+
+test('history commits the pictures in the notes folder in any case, but not those in .trash or .obsidian', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const dir = tmp();
+  const tree = tmpDir('notes-git-pictures-');
+  fs.mkdirSync(path.join(tree, 'Trip'));
+  fs.mkdirSync(path.join(tree, '.trash'));
+  fs.mkdirSync(path.join(tree, '.obsidian'));
+  fs.writeFileSync(path.join(tree, 'Note.md'), 'see the photo\n');
+  fs.writeFileSync(path.join(tree, 'photo.png'), picture(1));
+  fs.writeFileSync(path.join(tree, 'Trip', 'IMG_0001.JPG'), picture(2));
+  fs.writeFileSync(path.join(tree, 'Trip', 'map.webp'), picture(3));
+  fs.writeFileSync(path.join(tree, '.trash', 'old.png'), picture(4));
+  fs.writeFileSync(path.join(tree, '.obsidian', 'icon.png'), picture(5));
+  const sync = new GitSync(dir, { debounceMs: 10, workTree: () => tree });
+  await sync.configure({ gitEnabled: true, gitRemote: '' });
+  assert.deepEqual(await sync.commit(), { ok: true });
+  assert.deepEqual(committed(sync), ['Note.md', 'Trip/IMG_0001.JPG', 'Trip/map.webp', 'photo.png']);
+  assert.equal(git(sync.dir, ['rev-parse', 'HEAD:photo.png']), git(tree, ['hash-object', 'photo.png']), 'the picture is stored byte for byte');
+});
+
+test('a picture over the cap is not staged, and one that grows over it keeps its committed version while notes still commit', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const dir = tmp();
+  const tree = tmpDir('notes-git-big-');
+  const sync = new GitSync(dir, { debounceMs: 10, workTree: () => tree });
+  await sync.configure({ gitEnabled: true, gitRemote: '' });
+  fs.writeFileSync(path.join(tree, 'Note.md'), 'one\n');
+  fs.writeFileSync(path.join(tree, 'small.png'), picture(1));
+  fs.writeFileSync(path.join(tree, 'huge.jpg'), Buffer.alloc(MAX_PICTURE_BYTES + 1, 7));
+  assert.deepEqual(await sync.commit(), { ok: true });
+  assert.deepEqual(committed(sync), ['Note.md', 'small.png'], 'the picture over the cap stays out');
+  const before = git(sync.dir, ['rev-parse', 'HEAD:small.png']);
+  fs.writeFileSync(path.join(tree, 'small.png'), Buffer.alloc(MAX_PICTURE_BYTES + 1, 8));
+  fs.writeFileSync(path.join(tree, 'Note.md'), 'two\n');
+  fs.writeFileSync(path.join(tree, 'New.md'), 'new\n');
+  assert.deepEqual(await sync.commit(), { ok: true });
+  assert.equal(git(sync.dir, ['rev-parse', 'HEAD:small.png']), before, 'the grown picture keeps its committed version');
+  assert.equal(git(sync.dir, ['show', 'HEAD:Note.md']), 'two');
+  assert.equal(git(sync.dir, ['show', 'HEAD:New.md']), 'new');
+  assert.deepEqual(committed(sync), ['New.md', 'Note.md', 'small.png']);
+});
+
+async function twoComputers() {
+  const bare = tmp();
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare]);
+  const make = async (name) => {
+    const tree = tmpDir('notes-git-' + name + '-');
+    const sync = new GitSync(tmp(), { debounceMs: 10, workTree: () => tree });
+    await sync.configure({ gitEnabled: true, gitRemote: bare });
+    return { tree, sync };
+  };
+  return { one: await make('one'), two: await make('two') };
+}
+
+test('a picture committed and pushed on one computer arrives in the other notes folder after a sync', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { one, two } = await twoComputers();
+  fs.mkdirSync(path.join(one.tree, 'Trip'));
+  fs.writeFileSync(path.join(one.tree, 'Trip', 'Day.md'), 'the beach\n');
+  fs.writeFileSync(path.join(one.tree, 'Trip', 'beach.jpeg'), picture(9));
+  assert.deepEqual(await one.sync.commit(), { ok: true });
+  assert.deepEqual(await two.sync.sync(), { ok: true });
+  assert.deepEqual(fs.readFileSync(path.join(two.tree, 'Trip', 'beach.jpeg')), picture(9));
+  assert.equal(fs.readFileSync(path.join(two.tree, 'Trip', 'Day.md'), 'utf8'), 'the beach\n');
+});
+
+test('a picture changed on both computers keeps both versions after the sync, one as the conflict copy', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { one, two } = await twoComputers();
+  fs.writeFileSync(path.join(one.tree, 'photo.png'), picture(1));
+  assert.deepEqual(await one.sync.commit(), { ok: true });
+  assert.deepEqual(await two.sync.sync(), { ok: true });
+  fs.writeFileSync(path.join(one.tree, 'photo.png'), picture(2));
+  assert.deepEqual(await one.sync.commit(), { ok: true });
+  fs.writeFileSync(path.join(two.tree, 'photo.png'), picture(3));
+  assert.deepEqual(await two.sync.sync(), { ok: true });
+  const names = fs.readdirSync(two.tree).filter((f) => f.endsWith('.png')).sort();
+  assert.equal(names.length, 2, 'the picture and its conflict copy: ' + names.join(', '));
+  const copy = names.find((f) => / \(conflict [^)]+\)\.png$/.test(f));
+  assert.ok(copy, 'one is the conflict copy');
+  assert.deepEqual(fs.readFileSync(path.join(two.tree, 'photo.png')), picture(3), 'this computer keeps its own version');
+  assert.deepEqual(fs.readFileSync(path.join(two.tree, copy)), picture(2), 'the other computer version is the copy');
+});
+
+test('the history versions list gives no row for a picture, and keeps the note rows of the same commit', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const dir = tmp();
+  const tree = tmpDir('notes-git-rows-');
+  const sync = new GitSync(dir, { debounceMs: 10, workTree: () => tree });
+  await sync.configure({ gitEnabled: true, gitRemote: '' });
+  fs.writeFileSync(path.join(tree, 'Note.md'), 'note\n');
+  fs.writeFileSync(path.join(tree, 'photo.PNG'), picture(1));
+  assert.deepEqual(await sync.commit(), { ok: true });
+  const [version] = await sync.versions(1, 0);
+  assert.deepEqual(version.files.map((f) => f.path).sort(), ['Note.md', 'photo.PNG']);
+  assert.deepEqual(version.files.filter((f) => !isPicturePath(f.path)).map((f) => f.path), ['Note.md']);
+  for (const p of ['a.png', 'Trip/IMG_0001.JPG', 'x.jpeg', 'x.gif', 'x.webp', 'x.bmp', 'x.ico', 'x.avif']) assert.equal(isPicturePath(p), true, p);
+  for (const p of ['Note.md', 'png', 'Trip/png.md', 'x.mdlock', 'x.png.md']) assert.equal(isPicturePath(p), false, p);
 });
 
 test('files outside the notes folder keep their history by id at .linked, and a problem with them never blocks the notes folder', { skip: !gitAvailable && 'git not installed' }, async () => {

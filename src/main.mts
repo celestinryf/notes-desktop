@@ -9,7 +9,7 @@ import { GitHub } from './github.mts';
 import { needsAppId } from './start-menu.mts';
 import { TokenStore } from './github-token.mts';
 import { GitHubSession, dryMode } from './github-session.mts';
-import { GitSync, LINKED_DIR } from './gitSync.mts';
+import { GitSync, LINKED_DIR, isPicturePath } from './gitSync.mts';
 import { VaultPictures } from './vault-pictures.mts';
 import type { FileCommit } from './gitSync.mts';
 import * as windowInput from './window-input.mts';
@@ -1490,7 +1490,7 @@ function main() {
       const note = store.get(parts[2] || '');
       return { kind, title: noteTitle(note, name), path: file.path, noteId: note && !note.trashedAt ? note.id : null, canBringBack: false };
     }
-    if (parts[0].startsWith('.') || file.path === 'notes.json') return null;
+    if (parts[0].startsWith('.') || file.path === 'notes.json' || isPicturePath(file.path)) return null;
     const home = store.homeVault();
     const full = home ? path.join(home.path, ...parts) : null;
     const note = full ? store.findByPath(full) : null;
