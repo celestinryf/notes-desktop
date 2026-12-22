@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { run } = require('../../src/git-run.mts');
-const { SelfUpdater, describe, parseResult, shortSha, cleanEnv, gitDirOf, inProgressOperation, installerFor, RESULT_FILE, JOB_FILE, FAILURE_BACKOFF_MS } = require('../../src/self-update.mts');
+const { SelfUpdater, describe, parseResult, failedUpdateNotice, shortSha, cleanEnv, gitDirOf, inProgressOperation, installerFor, RESULT_FILE, JOB_FILE, HEALTH_FILE, FAILURE_BACKOFF_MS } = require('../../src/self-update.mts');
 const { sanitizeSettings } = require('../../src/store.mts');
 const { sh, commitIn, makeRepos, switchToPnpm } = require('../helpers/git-repos');
 const { tmpDir, cleanup } = require('../helpers/tmp');
@@ -122,7 +122,7 @@ test('lastResult caches by the file time, and failedFor and markNoticed read and
   fs.writeFileSync(path.join(r.dataDir, RESULT_FILE), 'not json');
   assert.equal(u.lastResult(), null);
   writeResult(r, { at: 5, from: 'a', target: 'abc', to: 'a', ok: false, error: 'npm install failed' });
-  assert.deepEqual(u.lastResult(), { at: 5, from: 'a', target: 'abc', to: 'a', ok: false, error: 'npm install failed', transient: false, installed: false, noticed: false });
+  assert.deepEqual(u.lastResult(), { at: 5, from: 'a', target: 'abc', to: 'a', ok: false, error: 'npm install failed', transient: false, installed: false, rolledBack: false, noticed: false });
   assert.equal(u.lastResult(), u.lastResult(), 'the same object while the file is unchanged');
   assert.equal(u.failedFor('abc'), true, 'a rolled-back failure still names the target it attempted');
   assert.equal(u.failedFor('a'), false);
@@ -156,7 +156,41 @@ test('parseResult rejects malformed results and falls back to "to" for an old re
   assert.equal(parseResult('[]'), null);
   assert.equal(parseResult('{"at":"x","from":"a","to":"b","ok":true}'), null);
   assert.equal(parseResult('{"at":1,"from":"a","to":"b"}'), null);
-  assert.deepEqual(parseResult('{"at":1,"from":"a","to":"b","ok":true,"error":7,"installed":"yes","noticed":true}'), { at: 1, from: 'a', target: 'b', to: 'b', ok: true, error: null, transient: false, installed: false, noticed: true });
+  assert.deepEqual(parseResult('{"at":1,"from":"a","to":"b","ok":true,"error":7,"installed":"yes","noticed":true}'), { at: 1, from: 'a', target: 'b', to: 'b', ok: true, error: null, transient: false, installed: false, rolledBack: false, noticed: true });
+});
+
+test('parseResult reads rolledBack, and the notice names the commit Notes went back to only after a roll back', () => {
+  const back = parseResult('{"at":1,"from":"aaaaaaa1","target":"bbbbbbb2","to":"aaaaaaa1","ok":false,"error":"the new version did not start","rolledBack":true}');
+  assert.equal(back.rolledBack, true);
+  assert.equal(parseResult('{"at":1,"from":"a","to":"b","ok":false,"rolledBack":"yes"}').rolledBack, false);
+  assert.equal(failedUpdateNotice(back), 'The last update of Notes failed: the new version did not start. Notes went back to aaaaaaa. See self-update.log in the data folder.');
+  assert.equal(failedUpdateNotice(Object.assign({}, back, { rolledBack: false, error: null })), 'The last update of Notes failed: unknown error. See self-update.log in the data folder.');
+});
+
+test('reportHealthy writes the clean-start file only when the update job or the last result names the running commit', async () => {
+  const r = repos();
+  const health = path.join(r.dataDir, HEALTH_FILE);
+  const u = updater(r);
+  assert.equal(await u.reportHealthy(7), false, 'no update in flight');
+  assert.equal(fs.existsSync(health), false);
+  writeResult(r, { at: 1, from: 'x', target: 'other', to: 'x', ok: true });
+  assert.equal(await u.reportHealthy(7), false, 'the last result names another commit');
+  writeResult(r, { at: 2, from: 'x', target: r.first, to: r.first, ok: true });
+  assert.equal(await u.reportHealthy(8), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(health, 'utf8')), { pid: process.pid, head: r.first, at: 8 });
+  fs.rmSync(health);
+  writeResult(r, { at: 3, from: r.first, target: 'newer', to: r.first, ok: false, rolledBack: true });
+  assert.equal(await u.reportHealthy(9), true, 'the old version after a roll back is checked too');
+  fs.rmSync(health);
+  fs.rmSync(path.join(r.dataDir, RESULT_FILE));
+  fs.writeFileSync(path.join(r.dataDir, JOB_FILE), JSON.stringify({ target: r.first }));
+  assert.equal(await u.reportHealthy(10), true, 'the job file names it before any result exists');
+  fs.writeFileSync(path.join(r.dataDir, JOB_FILE), '{ not json');
+  fs.rmSync(health);
+  assert.equal(await u.reportHealthy(11), false, 'a damaged job file names nothing');
+  const notARepo = new SelfUpdater({ root: tmpDir('notes-selfupdate-norepo-'), dataDir: r.dataDir, git: run });
+  writeResult(r, { at: 4, from: 'x', target: r.first, to: r.first, ok: true });
+  assert.equal(await notARepo.reportHealthy(12), false, 'no checkout, no head to report');
 });
 
 test('launchHelper writes the job and starts the helper detached with node, without ELECTRON_RUN_AS_NODE', () => {

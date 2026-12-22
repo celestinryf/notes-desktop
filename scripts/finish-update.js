@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
 
@@ -7,6 +8,8 @@ const envMs = (name, fallback) => Number(process.env[name]) || fallback;
 const LOCK_RETRIES = 5;
 const PULL_TIMEOUT_MS = 120000;
 const INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
+const HEALTH_FILE = 'self-update-health.json';
+const END_WAIT_MS = 10000;
 
 function readJob(file) {
   const job = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -90,12 +93,86 @@ function writeResult(job, res, log) {
 function startApp(job, log) {
   try {
     const child = spawn(job.exe, job.args, { cwd: job.root, detached: true, stdio: 'ignore', windowsHide: true, env: Object.assign({}, process.env) });
-    child.on('error', (err) => log('start failed: ' + err.message));
+    let exited = false;
+    child.on('exit', () => { exited = true; });
+    child.on('error', (err) => { exited = true; log('start failed: ' + err.message); });
     child.unref();
     log('started ' + job.exe + ' ' + job.args.join(' '));
+    return { pid: child.pid, exited: () => exited };
   } catch (err) {
     log('start failed: ' + err.message);
+    return null;
   }
+}
+
+function healthFile(job) { return path.join(job.dataDir, HEALTH_FILE); }
+
+function readHealth(job) {
+  let data;
+  try { data = JSON.parse(fs.readFileSync(healthFile(job), 'utf8')); } catch (_) { return null; }
+  return data && typeof data === 'object' && typeof data.head === 'string' ? data : null;
+}
+
+async function watchStart(job, started, head) {
+  if (!started || !started.pid) return { ok: false, reason: 'Notes could not be started' };
+  const healthMs = envMs('NOTES_UPDATE_HEALTH_MS', 120000);
+  const deadline = Date.now() + healthMs;
+  for (;;) {
+    const health = readHealth(job);
+    if (health) {
+      if (health.head !== head) return { ok: false, reason: 'Notes started ' + health.head.slice(0, 7) + ' instead of ' + head.slice(0, 7) };
+      await sleep(envMs('NOTES_UPDATE_HEALTH_QUIET_MS', 15000));
+      return started.exited() ? { ok: false, reason: 'Notes quit right after it started' } : { ok: true, reason: null };
+    }
+    if (started.exited()) return { ok: false, reason: 'Notes quit before it finished starting' };
+    if (Date.now() > deadline) return { ok: false, reason: 'Notes did not finish starting within ' + Math.round(healthMs / 1000) + ' seconds' };
+    await sleep(200);
+  }
+}
+
+async function endTree(started, log) {
+  if (!started || !started.pid || started.exited()) return;
+  if (process.platform === 'win32') {
+    const killed = await runTool('taskkill', ['/pid', String(started.pid), '/T', '/F'], os.tmpdir(), process.env, 30000);
+    if (!killed.ok) log('could not end pid ' + started.pid + ': ' + killed.error);
+  } else {
+    try { process.kill(-started.pid, 'SIGKILL'); } catch (err) { log('could not end pid ' + started.pid + ': ' + err.message); }
+  }
+  const until = Date.now() + END_WAIT_MS;
+  while (!started.exited() && Date.now() < until) await sleep(100);
+  log(started.exited() ? 'ended the failed start (pid ' + started.pid + ')' : 'pid ' + started.pid + ' is still running');
+}
+
+function startWatched(job, log) {
+  try { fs.rmSync(healthFile(job), { force: true }); } catch (err) { log('could not clear ' + HEALTH_FILE + ': ' + err.message); }
+  return startApp(job, log);
+}
+
+async function startAndCheck(job, res, headBefore, log) {
+  if (!res || !res.ok || !headBefore || res.to === headBefore) { startApp(job, log); return; }
+  const started = startWatched(job, log);
+  const first = await watchStart(job, started, res.to);
+  if (first.ok) { log('Notes started cleanly on ' + res.to.slice(0, 7)); return; }
+  log('the new version did not start: ' + first.reason);
+  await endTree(started, log);
+  const { git, install } = tools(job, log);
+  const errors = ['the new version did not start: ' + first.reason];
+  const back = await rollBack(job, git, install, headBefore, res, log);
+  if (back.error) errors.push(back.error);
+  Object.assign(res, { ok: false, transient: false, rolledBack: res.to === headBefore, error: errors.join('; ') });
+  writeResult(job, res, log);
+  const second = await watchStart(job, startWatched(job, log), res.to);
+  if (second.ok) { log('Notes started cleanly on ' + res.to.slice(0, 7)); return; }
+  errors.push((res.rolledBack ? 'the old version' : 'Notes') + ' did not start either: ' + second.reason);
+  log(errors[errors.length - 1]);
+  res.error = errors.join('; ');
+  writeResult(job, res, log);
+}
+
+function insideTemp(dir) {
+  const real = (p) => { try { return fs.realpathSync(p); } catch (_) { return path.resolve(p); } };
+  const rel = path.relative(real(os.tmpdir()), real(dir));
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
 function electronInstaller(root) {
@@ -145,25 +222,35 @@ async function pullFastForward(git, log) {
 }
 
 async function rollBack(job, git, install, headBefore, res, log) {
-  if (res.to === headBefore) return;
+  if (res.to === headBefore) return { error: null };
   const back = await git(['reset', '--keep', '--quiet', headBefore]);
   log(back.ok ? 'rolled the checkout back to ' + headBefore.slice(0, 7) : 'roll back failed: ' + back.error);
-  if (!back.ok) return;
+  if (!back.ok) return { error: 'roll back failed: ' + back.error };
   res.to = headBefore;
   const installer = install && installerIn(job);
-  if (!installer || !installer.file) return;
-  const restore = await install(installer);
+  if (!installer || !installer.file) return { error: null };
+  let restore = await install(Object.assign({}, installer, { args: installer.args.concat('--prefer-offline') }));
+  if (!restore.ok) {
+    log(installer.name + ' install --prefer-offline failed, installing again: ' + restore.error);
+    restore = await install(installer);
+  }
   log(restore.ok ? 'restored the packages of ' + headBefore.slice(0, 7) : 'restoring the packages failed: ' + restore.error);
+  return { error: restore.ok ? null : 'restoring the packages failed: ' + restore.error };
 }
 
 async function update(job, log) {
+  return (await updateCheckout(job, log)).res;
+}
+
+async function updateCheckout(job, log) {
   const { git, install } = tools(job, log);
   const res = result(job, {});
-  const fail = (error, transient) => { res.error = error; res.transient = !!transient; log(error); return res; };
+  let headBefore = null;
+  const fail = (error, transient) => { res.error = error; res.transient = !!transient; log(error); return { res, headBefore }; };
 
   const before = await git(['rev-parse', 'HEAD']);
   if (!before.ok) return fail('rev-parse failed: ' + before.error, true);
-  const headBefore = before.stdout.trim();
+  headBefore = before.stdout.trim();
   res.to = headBefore;
   if ((await git(['merge-base', '--is-ancestor', job.target, headBefore])).ok) {
     log('the checkout already has ' + job.target.slice(0, 7));
@@ -179,7 +266,7 @@ async function update(job, log) {
   log('checkout at ' + res.to.slice(0, 7) + ' (Notes ran ' + job.from.slice(0, 7) + ')');
 
   const lock = await git(['diff', '--name-only', job.from, res.to, '--', ...job.installers.map((i) => i.lock)]);
-  if (lock.ok && !lock.stdout.trim()) { res.ok = true; return res; }
+  if (lock.ok && !lock.stdout.trim()) { res.ok = true; return { res, headBefore }; }
   const installer = installerIn(job);
   if (!installer || !installer.file) {
     await rollBack(job, git, null, headBefore, res, log);
@@ -198,7 +285,7 @@ async function update(job, log) {
     await sleep(envMs('NOTES_UPDATE_SETTLE_MS', 3000));
     installed = await install(installer);
   }
-  if (installed.ok) { res.ok = true; res.installed = true; log(installer.name + ' install done'); return res; }
+  if (installed.ok) { res.ok = true; res.installed = true; log(installer.name + ' install done'); return { res, headBefore }; }
   await rollBack(job, git, install, headBefore, res, log);
   return fail(installer.name + ' install failed: ' + installed.error);
 }
@@ -209,6 +296,11 @@ async function main() {
   const log = makeLog(path.dirname(jobFile));
   let job;
   try { job = readJob(jobFile); } catch (err) { log('bad job file: ' + err.message); throw err; }
+  if (process.env.NOTES_UPDATE_TEST === '1' && !insideTemp(job.root)) {
+    log('refusing a test job whose checkout is outside the temp folder: ' + job.root);
+    process.exitCode = 2;
+    return;
+  }
   log('update job: Notes ran ' + job.from.slice(0, 7) + ', target ' + job.target.slice(0, 7) + ', waiting for pid ' + job.pid);
   const settleMs = envMs('NOTES_UPDATE_SETTLE_MS', 3000);
   if (!(await waitForExit(job.pid, envMs('NOTES_UPDATE_EXIT_WAIT_MS', 60000) + settleMs))) {
@@ -219,15 +311,20 @@ async function main() {
   }
   await sleep(settleMs);
   let res = null;
+  let headBefore = null;
   try {
-    res = await update(job, log);
+    ({ res, headBefore } = await updateCheckout(job, log));
   } catch (err) {
     log('update failed unexpectedly: ' + (err && err.stack || err));
     res = result(job, { error: String(err && err.message || err) });
   } finally {
     writeResult(job, res, log);
-    startApp(job, log);
     try { fs.unlinkSync(jobFile); } catch (_) {  }
+  }
+  try {
+    await startAndCheck(job, res, headBefore, log);
+  } catch (err) {
+    log('checking the start failed unexpectedly: ' + (err && err.stack || err));
   }
 }
 

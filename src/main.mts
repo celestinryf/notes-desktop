@@ -38,7 +38,7 @@ import { discoverAgentFiles, readDocumentBuffer, readNoteText, readImage, mtimeO
 import { createFileVersions } from './file-versions.mts';
 import { PDF_TEXT_MARK_KEY, parsePdfTextMark } from './shared/pdf-text-marks.mts';
 import * as claudeBin from './claude-bin.mts';
-import { SelfUpdater, describe as describeUpdate } from './self-update.mts';
+import { SelfUpdater, describe as describeUpdate, failedUpdateNotice } from './self-update.mts';
 import type { UpdateCheck } from './self-update.mts';
 import { ReleaseUpdater, markStartHidden, takeStartHidden } from './release-update.mts';
 import type { ReleaseClient } from './release-update.mts';
@@ -245,7 +245,7 @@ function main() {
     const last = updater.lastResult();
     if (!last || last.ok || last.noticed) return;
     updater.markNoticed();
-    updateNotices.push('The last update of Notes failed: ' + (last.error || 'unknown error') + '. See self-update.log in the data folder.');
+    updateNotices.push(failedUpdateNotice(last));
   }
 
   function refreshUpdate(): Promise<UpdateCheck> {
@@ -1583,6 +1583,7 @@ function main() {
   let pendingNewNote = false;
   handle('app:rendererReady', () => {
     rendererReady = true;
+    if (SELF_UPDATE) updater.reportHealthy().catch((err) => console.error('[update] could not report a clean start', err));
     if (!win || win.isDestroyed()) return { visible: false };
     const visible = win.isVisible();
     if (reloadedSinceStart) { win.webContents.send('settings:changed', store.getSettings()); win.webContents.send('notes:reloaded', { reason: 'recovered' }); }
