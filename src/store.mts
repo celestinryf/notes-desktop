@@ -210,7 +210,8 @@ function clearUnfinishedMove(dir: string, marker: string) {
   const inside = (rel: unknown): string | null => {
     if (typeof rel !== 'string' || !rel) return null;
     const full = path.resolve(dir, rel);
-    return F.pathKey(full).startsWith(F.pathKey(dir) + '\\') ? full : null;
+    const folds = F.diskFoldsCase(dir);
+    return F.pathKey(full, folds).startsWith(F.pathKey(dir, folds) + '\\') ? full : null;
   };
   for (const entry of Array.isArray(raw.files) ? raw.files : []) {
     const full = isRecord(entry) ? inside(entry.rel) : null;
@@ -612,6 +613,7 @@ async function readVaultTree(root: string, known: Map<string, Note>): Promise<Di
   const dirs: DiskDir[] = [];
   const found: FoundFile[] = [];
   let seen = 0;
+  const folds = F.diskFoldsCase(root);
   const walk = async (dir: string, dirKey: string) => {
     let entries: fs.Dirent[];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
@@ -620,25 +622,26 @@ async function readVaultTree(root: string, known: Map<string, Note>): Promise<Di
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
         if (skippedDir(e.name)) continue;
-        const key = F.pathKey(full);
+        const key = F.pathKey(full, folds);
         dirs.push({ full, key, name: e.name, parentKey: dirKey });
         await walk(full, key);
       } else if (e.isFile() && scannedFile(e.name)) {
-        found.push({ full, key: F.pathKey(full), name: e.name, dirKey });
+        found.push({ full, key: F.pathKey(full, folds), name: e.name, dirKey });
       }
     }
   };
-  await walk(root, F.pathKey(root));
+  await walk(root, F.pathKey(root, folds));
   return { dirs, files: await readFoundFiles(found, known), changed: null };
 }
 
 async function readVaultPaths(root: string, paths: readonly string[], known: Map<string, Note>, folderKeys: ReadonlySet<string>): Promise<DiskView | null> {
-  const rootKey = F.pathKey(root);
+  const folds = F.diskFoldsCase(root);
+  const rootKey = F.pathKey(root, folds);
   const found: FoundFile[] = [];
   const changed = new Set<string>();
   for (const p of new Set(paths)) {
     const full = path.resolve(root, p);
-    const key = F.pathKey(full);
+    const key = F.pathKey(full, folds);
     if (key === rootKey) return null;
     if (!key.startsWith(rootKey + '\\')) continue;
     const parts = path.relative(root, full).split(/[\\/]/);
@@ -654,7 +657,7 @@ async function readVaultPaths(root: string, paths: readonly string[], known: Map
       return null;
     }
     if (!st.isFile() || !scannedFile(full)) continue;
-    const dirKey = F.pathKey(path.dirname(full));
+    const dirKey = F.pathKey(path.dirname(full), folds);
     if (!folderKeys.has(dirKey)) return null;
     changed.add(key);
     found.push({ full, key, name: path.basename(full), dirKey });
@@ -1919,7 +1922,7 @@ class Store {
     const claim = (parent: string, base: string, ext: string) => {
       for (let i = 1; ; i++) {
         const full = path.join(parent, (i === 1 ? base : base + ' ' + i) + ext);
-        const key = F.pathKey(full);
+        const key = this._key(full);
         if (!taken.has(key) && !fs.existsSync(full)) { taken.add(key); return full; }
       }
     };
@@ -2139,8 +2142,8 @@ class Store {
   }
 
   _overlappingVault(dir: string) {
-    const key = F.pathKey(dir) + '\\';
-    return this.vaults.find((v) => { const other = F.pathKey(v.path) + '\\'; return key.startsWith(other) || other.startsWith(key); });
+    const key = this._key(dir) + '\\';
+    return this.vaults.find((v) => { const other = this._key(v.path) + '\\'; return key.startsWith(other) || other.startsWith(key); });
   }
 
   folderDir(folderId: string) {
@@ -2152,7 +2155,7 @@ class Store {
     const vault = sanitizeVault(Object.assign({}, data, { id: crypto.randomUUID(), createdAt: this.now(), home: false }), this.now());
     if (!vault) throw new Error('A vault needs a folder path.');
     if (!fs.existsSync(vault.path) || !fs.statSync(vault.path).isDirectory()) throw Object.assign(new Error('Folder not found: ' + vault.path), { code: 'ENOENT' });
-    const dup = this.vaults.find((v) => F.pathKey(v.path) === F.pathKey(vault.path));
+    const dup = this.vaults.find((v) => this._key(v.path) === this._key(vault.path));
     if (dup) return dup;
     const overlap = this._overlappingVault(vault.path);
     if (overlap) throw Object.assign(new Error('That folder overlaps the vault "' + overlap.name + '"; one vault cannot sit inside another.'), { code: 'EOVERLAP' });
@@ -2194,6 +2197,7 @@ class Store {
     const allowRemovals = opts.allowRemovals !== false;
     const vault = this.getVault(id);
     if (!vault) return null;
+    this._repointCaseMoves(this.notes.filter((n) => n.vaultId === id));
     const known = this._notesByPathKey();
     const revision = this.revision;
     let disk: DiskView | null = null;
@@ -2213,14 +2217,14 @@ class Store {
 
   _vaultFoldersByKey(id: string) {
     const byKey = new Map<string, Folder>();
-    for (const f of this.folders) if (f.vaultId === id && f.dirPath) { const key = F.pathKey(f.dirPath); if (!byKey.has(key)) byKey.set(key, f); }
+    for (const f of this.folders) if (f.vaultId === id && f.dirPath) { const key = this._key(f.dirPath); if (!byKey.has(key)) byKey.set(key, f); }
     return byKey;
   }
 
   _vaultDirKeys(id: string) {
     const keys = new Set(this._vaultFoldersByKey(id).keys());
     const v = this.getVault(id);
-    if (v) keys.add(F.pathKey(v.path));
+    if (v) keys.add(this._key(v.path));
     return keys;
   }
 
@@ -2237,7 +2241,7 @@ class Store {
       this.folders.push(root);
       change.folders = true;
     }
-    const rootKey = F.pathKey(vault.path);
+    const rootKey = this._key(vault.path);
     if (root) folderByKey.set(rootKey, root);
     const placeOf = (key: string): Folder | null | undefined => (key === rootKey ? root : folderByKey.get(key));
     const titleOf = (fileName: string, body: string, locked: boolean) => (home ? homeTitle(fileName, body, locked) : stem(fileName));
@@ -2286,7 +2290,7 @@ class Store {
         binned = new Map();
         for (const n of this.notes) {
           if (n.vaultId !== id || !n.trashedAt || !n.trashedFrom || !n.filePath || !H.isRecycleBinPath(n.filePath) || fs.existsSync(n.filePath)) continue;
-          const k = F.pathKey(n.trashedFrom);
+          const k = this._key(n.trashedFrom);
           const same = binned.get(k);
           if (same) same.push(n); else binned.set(k, [n]);
         }
@@ -2513,7 +2517,7 @@ class Store {
     files.makeDir(dir);
     const name = uniqueName(dir, stem(path.basename(note.filePath)), path.extname(note.filePath) || '.md');
     const next = path.join(dir, name);
-    if (F.pathKey(next) === F.pathKey(note.filePath)) return note.filePath;
+    if (this._key(next) === this._key(note.filePath)) return note.filePath;
     files.move(note.filePath, next);
     if (crossing && target) {
       note.vaultId = target.vaultId;
@@ -2574,11 +2578,11 @@ class Store {
         files.makeDir(dir);
         const next = path.join(dir, uniqueName(dir, stem(path.basename(origin)), path.extname(origin) || '.md'));
         files.move(wasAt, next);
-        const folder = this.folders.find((f) => f.vaultId === note.vaultId && f.dirPath && F.pathKey(f.dirPath) === F.pathKey(dir));
+        const folder = this.folders.find((f) => f.vaultId === note.vaultId && f.dirPath && this._key(f.dirPath) === this._key(dir));
         return this._change({ notes: [note] }, () => {
           note.filePath = next;
           if (folder) note.folderId = folder.id;
-          else if (this.isHome(note.vaultId) && F.pathKey(dir) === F.pathKey(this._homeDir(null))) note.folderId = null;
+          else if (this.isHome(note.vaultId) && this._key(dir) === this._key(this._homeDir(null))) note.folderId = null;
           delete note.trashedFrom;
           note.trashedAt = null;
           if (note.folderId && !this.getFolder(note.folderId)) note.folderId = null;
@@ -2675,8 +2679,38 @@ class Store {
     return { all, pinned, trash, reminders, overdue };
   }
 
+  _foldsAt(p: string) {
+    const full = path.resolve(p);
+    for (const v of this.vaults) {
+      const folds = F.diskFoldsCase(v.path);
+      const root = F.pathKey(v.path, folds);
+      const key = F.pathKey(full, folds);
+      if (key === root || key.startsWith(root.endsWith('\\') ? root : root + '\\')) return folds;
+    }
+    return F.diskFoldsCase(path.dirname(full));
+  }
+
+  _key(p: string) {
+    return F.pathKey(p, this._foldsAt(p));
+  }
+
+  _repointCaseMoves(notes: readonly Note[]) {
+    const moves = notes.flatMap((n) => {
+      if (!n.filePath || fs.existsSync(n.filePath) || this._foldsAt(n.filePath)) return [];
+      const to = F.caseOnlyMatch(n.filePath);
+      const owner = to ? this.findByPath(to) : null;
+      return to && (!owner || owner === n) ? [{ note: n, to, key: this._key(to) }] : [];
+    });
+    const claims = new Map<string, number>();
+    for (const m of moves) claims.set(m.key, (claims.get(m.key) || 0) + 1);
+    const sure = moves.filter((m) => claims.get(m.key) === 1);
+    if (!sure.length) return 0;
+    this._change({ notes: sure.map((m) => m.note) }, () => { for (const m of sure) m.note.filePath = m.to; });
+    return sure.length;
+  }
+
   findByPath(filePath: string) {
-    const key = F.pathKey(filePath);
+    const key = this._key(filePath);
     return this.notes.find((n) => n.filePath && this._pathKeyOf(n) === key) || null;
   }
 
@@ -2684,7 +2718,7 @@ class Store {
     if (!n.filePath) return null;
     const cached = this.pathKeys.get(n);
     if (cached && cached.filePath === n.filePath) return cached.key;
-    const key = F.pathKey(n.filePath);
+    const key = this._key(n.filePath);
     this.pathKeys.set(n, { filePath: n.filePath, key });
     return key;
   }
@@ -2751,7 +2785,7 @@ class Store {
   async refreshFileNote(id: string) {
     const note = this.get(id);
     if (!note || !note.filePath) return { changed: false, missing: false };
-    if (!fs.existsSync(note.filePath)) return { changed: false, missing: true };
+    if (!fs.existsSync(note.filePath) && !this._repointCaseMoves([note])) return { changed: false, missing: true };
     const known = F.kindOf(note.filePath);
     const rekind = ['docx', 'sheet', 'image'].includes(known) && known !== note.fileKind;
     const mtime = F.mtimeOf(note.filePath);
@@ -2910,8 +2944,8 @@ class Store {
   }
 
   _retargetVaultPaths(oldDir: string, newDir: string, remember: (n: Note) => void) {
-    const oldKey = F.pathKey(oldDir);
-    const under = (p: string | null | undefined): p is string => !!p && (F.pathKey(p) === oldKey || F.pathKey(p).startsWith(oldKey + '\\'));
+    const oldKey = this._key(oldDir);
+    const under = (p: string | null | undefined): p is string => !!p && (this._key(p) === oldKey || this._key(p).startsWith(oldKey + '\\'));
     const swap = (p: string) => newDir + path.resolve(p).slice(path.resolve(oldDir).length);
     const moved: Note[] = [];
     for (const n of this.notes) {
@@ -2921,7 +2955,7 @@ class Store {
       if (under(n.trashedFrom)) n.trashedFrom = swap(n.trashedFrom);
       moved.push(n);
     }
-    for (const d of this.folders) if (d.dirPath && under(d.dirPath) && F.pathKey(d.dirPath) !== oldKey) d.dirPath = swap(d.dirPath);
+    for (const d of this.folders) if (d.dirPath && under(d.dirPath) && this._key(d.dirPath) !== oldKey) d.dirPath = swap(d.dirPath);
     return moved;
   }
 
@@ -3019,10 +3053,10 @@ class Store {
           const byKey = this._notesByPathKey();
           for (const m of moves) {
             if (m.isDir) this._retargetVaultPaths(m.from, m.to, remember);
-            else { const n = byKey.get(F.pathKey(m.from)); if (n) n.filePath = m.to; }
+            else { const n = byKey.get(this._key(m.from)); if (n) n.filePath = m.to; }
           }
-          const dirKey = F.pathKey(dir);
-          for (const n of this.notes) if (n.trashedFrom && F.pathKey(path.dirname(n.trashedFrom)) === dirKey) n.trashedFrom = path.join(parentDir, path.basename(n.trashedFrom));
+          const dirKey = this._key(dir);
+          for (const n of this.notes) if (n.trashedFrom && this._key(path.dirname(n.trashedFrom)) === dirKey) n.trashedFrom = path.join(parentDir, path.basename(n.trashedFrom));
         }
         let movedNotes = 0, movedFolders = 0;
         for (const n of this.notes) if (n.folderId === id) { n.folderId = parent; movedNotes++; }

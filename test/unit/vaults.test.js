@@ -523,3 +523,38 @@ test('a vault watcher that fails is closed and replaced, so the vault is still w
   assert.equal(vm.watchers.size, 0, 'closing the vaults before the watcher comes back leaves nothing open');
   assert.equal(vm.timers.size, 0);
 });
+
+const caseSensitiveTemp = { skip: fs.existsSync(tmp().toUpperCase()) && 'the temp disk folds case' };
+
+test('on a case-sensitive disk, a vault with drafts/ and Drafts/ has two folders, each with its own note', caseSensitiveTemp, async () => {
+  const dir = tmp();
+  fs.mkdirSync(path.join(dir, 'drafts'));
+  fs.mkdirSync(path.join(dir, 'Drafts'));
+  fs.writeFileSync(path.join(dir, 'drafts', 'a.md'), 'lower\n');
+  fs.writeFileSync(path.join(dir, 'Drafts', 'b.md'), 'upper\n');
+  const store = new Store(tmp()).load();
+  const v = store.addVault({ path: dir });
+  await store.scanVault(v.id);
+  const folders = store.folders.filter((f) => f.vaultId === v.id && f.dirPath && f.dirPath !== dir);
+  assert.deepEqual(folders.map((f) => f.name).sort(), ['Drafts', 'drafts']);
+  const a = store.notes.find((n) => n.title === 'a');
+  const b = store.notes.find((n) => n.title === 'b');
+  assert.notEqual(a.folderId, b.folderId);
+  assert.equal(store.getFolder(a.folderId).dirPath, path.join(dir, 'drafts'));
+  assert.equal(store.getFolder(b.folderId).dirPath, path.join(dir, 'Drafts'));
+});
+
+test('on a case-sensitive disk, a vault note whose file was renamed by case only keeps its note on the next scan', caseSensitiveTemp, async () => {
+  const dir = makeVaultDir();
+  const data = tmp();
+  const store = new Store(data).load();
+  const v = store.addVault({ path: dir });
+  await store.scanVault(v.id);
+  const inbox = store.notes.find((n) => n.title === 'Inbox');
+  fs.renameSync(path.join(dir, 'Inbox.md'), path.join(dir, 'inbox.md'));
+  const r = await store.scanVault(v.id);
+  assert.equal(r.removed, 0);
+  assert.equal(r.added, 0);
+  assert.equal(store.get(inbox.id).filePath, path.join(dir, 'inbox.md'));
+  assert.equal(new Store(data).load().get(inbox.id).filePath, path.join(dir, 'inbox.md'), 'the corrected path is saved');
+});

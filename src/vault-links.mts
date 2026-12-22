@@ -1,6 +1,6 @@
 import path from 'node:path';
 import * as H from './shared/helpers.mts';
-import { pathKey } from './files.mts';
+import { pathKey, diskFoldsCase } from './files.mts';
 
 type Member = { note: Note; rel: string; relStem: string; name: string; stem: string; dir: string; key: string };
 type Cached = { filePath: string; root: string; member: Member };
@@ -15,7 +15,7 @@ function memberOf(note: Note, root: string): Member | null {
   const name = H.linkLeaf(rel);
   const stem = H.stemOf(name);
   const slash = rel.lastIndexOf('/');
-  const member = { note, rel, relStem: rel.slice(0, rel.length - name.length) + stem, name, stem, dir: slash === -1 ? '' : rel.slice(0, slash), key: pathKey(note.filePath) };
+  const member = { note, rel, relStem: rel.slice(0, rel.length - name.length) + stem, name, stem, dir: slash === -1 ? '' : rel.slice(0, slash), key: pathKey(note.filePath, diskFoldsCase(root)) };
   cache.set(note, { filePath: note.filePath, root, member });
   return member;
 }
@@ -71,7 +71,7 @@ class VaultLinker {
   resolvePath(source: Note, href: string): Note | null {
     if (!source.filePath) return null;
     const abs = href.startsWith('/') ? path.join(this.root, href) : path.resolve(path.dirname(source.filePath), href);
-    const m = this.byKey.get(pathKey(abs));
+    const m = this.byKey.get(pathKey(abs, diskFoldsCase(this.root)));
     return m ? m.note : null;
   }
 

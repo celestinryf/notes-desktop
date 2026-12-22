@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import * as H from './shared/helpers.mts';
-import { pathKey } from './files.mts';
+import { pathKey, ownFolderKey } from './files.mts';
 
 export const KEEP_FILE_VERSIONS = 30;
 export const COALESCE_FILE_COPIES_MS = 120000;
@@ -27,10 +27,10 @@ export function createFileVersions(root: string, keep = KEEP_FILE_VERSIONS) {
   const sessionOriginals = new Map<string, string>();
   const ownWrites = new Map<string, number>();
   const lastCopyAt = new Map<string, number>();
-  const dirFor = (file: string) => path.join(root, H.safeFilename(path.basename(file)) + ' ' + crypto.createHash('sha1').update(pathKey(file)).digest('hex').slice(0, 8));
+  const dirFor = (file: string) => path.join(root, H.safeFilename(path.basename(file)) + ' ' + crypto.createHash('sha1').update(pathKey(file, true)).digest('hex').slice(0, 8));
 
   function backUpBeforeWrite(file: string, opts?: BackUpOptions) {
-    const key = pathKey(file);
+    const key = ownFolderKey(file);
     const dir = dirFor(file);
     fs.mkdirSync(dir, { recursive: true });
     const now = opts && opts.now !== undefined ? opts.now : Date.now();
@@ -62,7 +62,7 @@ export function createFileVersions(root: string, keep = KEEP_FILE_VERSIONS) {
   }
 
   function noteWritten(file: string) {
-    ownWrites.set(pathKey(file), fs.statSync(file).mtimeMs);
+    ownWrites.set(ownFolderKey(file), fs.statSync(file).mtimeMs);
   }
 
   function list(file: string): FileVersion[] {
