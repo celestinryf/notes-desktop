@@ -74,7 +74,7 @@ async function recycleOnMac(filePath: string, trashItem: (p: string) => Promise<
 function findInBin(filePath: string, since: number) {
   const root = path.parse(filePath).root;
   const bin = path.join(root, '$Recycle.Bin');
-  const key = F.pathKey(filePath);
+  const key = F.ownFolderKey(filePath);
   const ext = path.extname(filePath).toLowerCase();
   let best: { binPath: string, deletedAt: number } | null = null;
   for (const owner of readDir(bin)) {
@@ -82,7 +82,7 @@ function findInBin(filePath: string, since: number) {
     for (const name of readDir(dir)) {
       if (!name.startsWith('$I') || path.extname(name).toLowerCase() !== ext) continue;
       const record = readBinRecord(path.join(dir, name));
-      if (!record || record.deletedAt < since - CLOCK_SLACK_MS || F.pathKey(record.original) !== key) continue;
+      if (!record || record.deletedAt < since - CLOCK_SLACK_MS || F.ownFolderKey(record.original) !== key) continue;
       if (!best || record.deletedAt > best.deletedAt) best = { binPath: path.join(dir, '$R' + name.slice(2)), deletedAt: record.deletedAt };
     }
   }

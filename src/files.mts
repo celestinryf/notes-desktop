@@ -253,8 +253,59 @@ function mtimeOf(filePath: string) {
   try { return fs.statSync(filePath).mtimeMs; } catch (_) { return null; }
 }
 
-function pathKey(p: string) {
-  return path.resolve(String(p)).replace(/\//g, '\\').toLowerCase();
+function pathKey(p: string, folds: boolean) {
+  const key = path.resolve(String(p)).replace(/\//g, '\\');
+  return folds ? key.toLowerCase() : key;
+}
+
+type FileId = { dev: bigint; ino: bigint };
+type CaseProbe = { stat: (p: string) => FileId | null; create: (p: string) => boolean; remove: (p: string) => void; platform: string };
+
+const diskCaseProbe: CaseProbe = {
+  stat: (p) => { try { const s = fs.statSync(p, { bigint: true }); return { dev: s.dev, ino: s.ino }; } catch (_) { return null; } },
+  create: (p) => { try { fs.writeFileSync(p, '', { flag: 'wx' }); return true; } catch (_) { return false; } },
+  remove: (p) => { try { fs.rmSync(p, { force: true }); } catch (_) {  } },
+  platform: process.platform,
+};
+
+const swapCase = (s: string) => s.replace(/\p{L}/gu, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+
+function probeFoldsCase(root: string, probe: CaseProbe = diskCaseProbe) {
+  const full = path.resolve(root);
+  const byDefault = probe.platform === 'win32' || probe.platform === 'darwin';
+  const answer = (file: string) => {
+    const here = probe.stat(file);
+    if (!here || here.ino === 0n) return byDefault;
+    const swapped = probe.stat(path.join(path.dirname(file), swapCase(path.basename(file))));
+    return !!swapped && swapped.dev === here.dev && swapped.ino === here.ino;
+  };
+  const leaf = path.basename(full);
+  if (swapCase(leaf) !== leaf) return answer(full);
+  const file = path.join(full, '.notes-case-probe-' + process.pid + '-' + Math.random().toString(36).slice(2));
+  if (!probe.create(file)) return byDefault;
+  try { return answer(file); } finally { probe.remove(file); }
+}
+
+const foldsByRoot = new Map<string, boolean>();
+
+function diskFoldsCase(root: string) {
+  const full = path.resolve(root);
+  let folds = foldsByRoot.get(full);
+  if (folds === undefined) { folds = probeFoldsCase(full); foldsByRoot.set(full, folds); }
+  return folds;
+}
+
+function ownFolderKey(p: string) {
+  return pathKey(p, diskFoldsCase(path.dirname(path.resolve(String(p)))));
+}
+
+function caseOnlyMatch(file: string) {
+  const dir = path.dirname(file);
+  const leaf = path.basename(file).toLowerCase();
+  let names: string[];
+  try { names = fs.readdirSync(dir); } catch (_) { return null; }
+  const found = names.filter((n) => n.toLowerCase() === leaf);
+  return found.length === 1 ? path.join(dir, found[0]) : null;
 }
 
 function sameFileOnDisk(a: string, b: string) {
@@ -270,7 +321,7 @@ function discoverAgentFiles(opts?: { home?: string, extraRoots?: string[] }) {
   const seen = new Set();
   const add = (filePath: string, label: string) => {
     if (!filePath || !fs.existsSync(filePath)) return;
-    const key = pathKey(filePath);
+    const key = ownFolderKey(filePath);
     if (seen.has(key)) return;
     seen.add(key);
     out.push({ filePath: path.resolve(filePath), label });
@@ -324,4 +375,4 @@ function safeList(dir: string) {
   try { return fs.readdirSync(dir); } catch (_) { return []; }
 }
 
-export { kindOf, extOf, readText, readTextAsync, mtimeOfAsync, writeTextInPlace, readDocxText, readDocumentBuffer, readOfficeText, readNoteText, readImage, odtText, rtfText, mtimeOf, pathKey, discoverAgentFiles, TEXT_EXT };
+export { kindOf, extOf, readText, readTextAsync, mtimeOfAsync, writeTextInPlace, readDocxText, readDocumentBuffer, readOfficeText, readNoteText, readImage, odtText, rtfText, mtimeOf, pathKey, diskFoldsCase, probeFoldsCase, ownFolderKey, caseOnlyMatch, discoverAgentFiles, TEXT_EXT };

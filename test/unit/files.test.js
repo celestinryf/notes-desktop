@@ -219,3 +219,111 @@ test('discoverAgentFiles does not call two files the same when the file system r
   }
   assert.ok(labels.includes('CLAUDE.md — proj'), labels.join(' | '));
 });
+
+const tmpFoldsCase = () => fs.existsSync(tmp().toUpperCase());
+const caseSensitiveOnly = { skip: tmpFoldsCase() && 'the temp disk folds case' };
+
+test('on a case-sensitive disk, Plan.md and plan.md link as two notes and each edit writes only its own file', caseSensitiveOnly, async () => {
+  const dir = tmp();
+  const upper = path.join(dir, 'Plan.md');
+  const lower = path.join(dir, 'plan.md');
+  fs.writeFileSync(upper, 'upper\n');
+  fs.writeFileSync(lower, 'lower\n');
+  const store = new Store(path.join(dir, 'data')).load();
+  const a = await store.linkFile(upper);
+  const b = await store.linkFile(lower);
+  assert.notEqual(a.id, b.id);
+  assert.equal(store.list().length, 2);
+  assert.equal(store.findByPath(upper).id, a.id);
+  assert.equal(store.findByPath(lower).id, b.id);
+  store.update(a.id, { body: 'upper edited\n' });
+  store.update(b.id, { body: 'lower edited\n' });
+  assert.equal(fs.readFileSync(upper, 'utf8'), 'upper edited\n');
+  assert.equal(fs.readFileSync(lower, 'utf8'), 'lower edited\n');
+});
+
+function foldLikeWindows(t) {
+  const realStat = fs.statSync;
+  t.mock.method(fs, 'statSync', function (p, ...rest) {
+    const full = path.resolve(String(p));
+    if (!fs.existsSync(full)) {
+      let names = [];
+      try { names = fs.readdirSync(path.dirname(full)); } catch (_) {  }
+      const hit = names.find((n) => n.toLowerCase() === path.basename(full).toLowerCase());
+      if (hit) return realStat.call(fs, path.join(path.dirname(full), hit), ...rest);
+    }
+    return realStat.call(fs, p, ...rest);
+  });
+}
+
+test('on a disk that folds case, Plan.md and plan.md are one note', async (t) => {
+  const dir = tmp();
+  const upper = path.join(dir, 'Plan.md');
+  const lower = path.join(dir, 'plan.md');
+  fs.writeFileSync(upper, 'one file\n');
+  if (!fs.existsSync(lower)) fs.writeFileSync(lower, 'one file\n');
+  foldLikeWindows(t);
+  const store = new Store(path.join(dir, 'data')).load();
+  const a = await store.linkFile(upper);
+  const b = await store.linkFile(lower);
+  assert.equal(b.id, a.id);
+  assert.equal(store.list().length, 1);
+});
+
+test('diskFoldsCase asks the disk: the real temp folder, both answers, a root without letters, and a failing probe', () => {
+  const dir = tmp();
+  assert.equal(F.diskFoldsCase(dir), fs.existsSync(dir.toUpperCase()) || fs.existsSync(path.join(path.dirname(dir), path.basename(dir).toUpperCase())));
+  assert.equal(F.diskFoldsCase(dir), F.diskFoldsCase(dir), 'the answer is cached per root');
+  const same = { dev: 1n, ino: 7n };
+  const answers = (swapped) => ({ stat: (p) => (p === path.resolve('/notes/Vault') ? same : swapped), create: () => true, remove: () => {}, platform: 'linux' });
+  assert.equal(F.probeFoldsCase('/notes/Vault', answers(same)), true, 'the same file under the swapped name folds');
+  assert.equal(F.probeFoldsCase('/notes/Vault', answers({ dev: 1n, ino: 8n })), false, 'another file does not fold');
+  assert.equal(F.probeFoldsCase('/notes/Vault', answers(null)), false, 'no file under the swapped name does not fold');
+  const made = [];
+  const removed = [];
+  const lettersFree = { stat: (p) => (made.includes(p) || made.some((m) => m.toLowerCase() === p.toLowerCase()) ? same : null), create: (p) => { made.push(p); return true; }, remove: (p) => removed.push(p), platform: 'linux' };
+  assert.equal(F.probeFoldsCase('/2024', lettersFree), true);
+  assert.equal(made.length, 1, 'a probe file is created in a root with no letters');
+  assert.equal(path.dirname(made[0]), path.resolve('/2024'));
+  assert.deepEqual(removed, made, 'and removed again');
+  const failing = (platform) => ({ stat: () => null, create: () => false, remove: () => {}, platform });
+  assert.equal(F.probeFoldsCase('/2024', failing('win32')), true, 'a failed probe folds on Windows');
+  assert.equal(F.probeFoldsCase('/2024', failing('darwin')), true, 'and on macOS');
+  assert.equal(F.probeFoldsCase('/2024', failing('linux')), false, 'and not on Linux');
+  assert.equal(F.probeFoldsCase('/notes/Gone', failing('win32')), true, 'a root that cannot be read takes the platform default');
+  assert.equal(F.probeFoldsCase('/notes/Fat', { stat: () => ({ dev: 1n, ino: 0n }), create: () => true, remove: () => {}, platform: 'linux' }), false, 'a disk without file ids takes the platform default');
+  const real = path.join(tmp(), '123');
+  fs.mkdirSync(real);
+  F.probeFoldsCase(real);
+  assert.deepEqual(fs.readdirSync(real), [], 'the real probe file is removed');
+});
+
+test('a linked file renamed by case only is re-pointed and saved; none or two matches leave it missing; a match another note holds is never merged', caseSensitiveOnly, async () => {
+  const dir = tmp();
+  const data = path.join(dir, 'data');
+  const file = path.join(dir, 'Plan.md');
+  fs.writeFileSync(file, 'plan\n');
+  const store = new Store(data).load();
+  const n = await store.linkFile(file);
+  fs.renameSync(file, path.join(dir, 'PLAN.md'));
+  assert.deepEqual(await store.refreshFileNote(n.id), { changed: false, missing: false });
+  assert.equal(store.get(n.id).filePath, path.join(dir, 'PLAN.md'));
+  assert.equal(new Store(data).load().get(n.id).filePath, path.join(dir, 'PLAN.md'), 'the corrected path is saved');
+  assert.equal(fs.readdirSync(dir).filter((f) => f.toLowerCase() === 'plan.md').length, 1, 'no file is written');
+
+  fs.renameSync(path.join(dir, 'PLAN.md'), path.join(dir, 'Other.md'));
+  assert.deepEqual(await store.refreshFileNote(n.id), { changed: false, missing: true }, 'no match');
+  assert.equal(store.get(n.id).filePath, path.join(dir, 'PLAN.md'));
+
+  fs.writeFileSync(path.join(dir, 'plan.md'), 'one\n');
+  fs.writeFileSync(path.join(dir, 'Plan.md'), 'two\n');
+  assert.deepEqual(await store.refreshFileNote(n.id), { changed: false, missing: true }, 'two matches');
+  assert.equal(store.get(n.id).filePath, path.join(dir, 'PLAN.md'));
+
+  fs.rmSync(path.join(dir, 'Plan.md'));
+  const holder = await store.linkFile(path.join(dir, 'plan.md'));
+  assert.deepEqual(await store.refreshFileNote(n.id), { changed: false, missing: true }, 'the only match belongs to another note');
+  assert.equal(store.get(n.id).filePath, path.join(dir, 'PLAN.md'));
+  assert.equal(store.list().length, 2);
+  assert.equal(store.get(holder.id).filePath, path.join(dir, 'plan.md'));
+});
