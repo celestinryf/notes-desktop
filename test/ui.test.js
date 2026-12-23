@@ -3095,52 +3095,19 @@ test('drag handles resize the sidebar and list, persist, clamp, and reset on dou
   assert.equal(before.sidebar, 232);
   assert.equal(before.list, 300);
 
-  let pressedOn = null;
   const drag = async (selector, dx) => {
     const box = await page.locator(selector).boundingBox();
     const x = box.x + box.width / 2, y = box.y + box.height / 2;
-    pressedOn = await page.evaluate(([px, py]) => { const hit = document.elementFromPoint(px, py); return hit ? hit.id || hit.className || hit.tagName : null; }, [x, y]);
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + dx / 2, y, { steps: 4 });
     await page.mouse.move(x + dx, y, { steps: 4 });
     await page.mouse.up();
   };
+  const sawWidths = async () => ({ saved: { sidebar: readNotes().settings.sidebarWidth, list: readNotes().settings.listWidth }, shown: await widths() });
 
-  const sawWidths = async () => ({
-    saved: { sidebar: readNotes().settings.sidebarWidth, list: readNotes().settings.listWidth },
-    shown: await widths(),
-    pressedOn,
-    page: await page.evaluate(() => ({
-      events: window.__resizerEvents,
-      resizing: document.body.classList.contains('is-resizing'),
-      dragging: !!document.querySelector('.resizer.is-dragging'),
-      app: document.getElementById('app').className,
-      cssWidth: document.getElementById('app').style.getPropertyValue('--sidebar-w'),
-      toast: document.getElementById('toast').classList.contains('hidden') ? null : document.getElementById('toast').textContent,
-    })),
-  });
-  await page.evaluate(() => {
-    const events = [];
-    window.__resizerEvents = events;
-    window.__resizerWatch = new AbortController();
-    const note = (text) => { if (events.length < 60) events.push(text); };
-    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) {
-      document.addEventListener(type, (e) => note(type + '@' + Math.round(e.clientX) + ':' + (e.target.id || e.target.className || e.target.tagName)), { capture: true, signal: window.__resizerWatch.signal });
-    }
-    window.addEventListener('resize', () => note('resize@' + innerWidth + 'x' + innerHeight), { signal: window.__resizerWatch.signal });
-    const appEl = document.getElementById('app');
-    const styles = new MutationObserver(() => note('width=' + appEl.style.getPropertyValue('--sidebar-w')));
-    styles.observe(appEl, { attributes: true, attributeFilter: ['style'] });
-    window.__resizerWatch.signal.addEventListener('abort', () => styles.disconnect());
-  });
-
-  try {
-    await drag('#sidebarResizer', 60);
-    await waitFor('sidebar width persisted', () => readNotes().settings.sidebarWidth === 292, 6000, sawWidths);
-  } finally {
-    await page.evaluate(() => window.__resizerWatch.abort());
-  }
+  await drag('#sidebarResizer', 60);
+  await waitFor('sidebar width persisted', () => readNotes().settings.sidebarWidth === 292, 6000, sawWidths);
   assert.equal((await widths()).sidebar, 292);
 
   await drag('#listResizer', -40);
@@ -3167,6 +3134,39 @@ test('drag handles resize the sidebar and list, persist, clamp, and reset on dou
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1100, 720));
   await page.dblclick('#listResizer');
   await waitFor('list reset again', () => readNotes().settings.listWidth === 300);
+});
+
+test('a settings update that lands during a pane drag leaves the pane where the pointer put it, and the drag saves that width', async () => {
+  const shownSidebar = () => page.evaluate(() => parseFloat(getComputedStyle(document.getElementById('app')).gridTemplateColumns.split(' ')[0]));
+  const saved = readNotes().settings;
+  const from = saved.sidebarWidth;
+  assert.equal(await shownSidebar(), from);
+  const press = async () => {
+    const box = await page.locator('#sidebarResizer').boundingBox();
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    return at;
+  };
+  const at = await press();
+  try {
+    await page.mouse.move(at.x + 50, at.y, { steps: 4 });
+    await waitFor('the sidebar follows the pointer', async () => (await shownSidebar()) === from + 50);
+    const marker = saved.fontSize + 1;
+    await app.evaluate(({ BrowserWindow }, s) => BrowserWindow.getAllWindows()[0].webContents.send('settings:changed', s), Object.assign({}, saved, { fontSize: marker }));
+    await waitForDom((size) => document.documentElement.style.getPropertyValue('--editor-font-size') === size + 'px', marker);
+    assert.equal(await shownSidebar(), from + 50, 'the update with the old width did not move the pane under the pointer');
+  } finally {
+    await page.mouse.up();
+  }
+  await waitFor('the dragged width is saved', () => readNotes().settings.sidebarWidth === from + 50, 6000, async () => ({ saved: readNotes().settings.sidebarWidth, shown: await shownSidebar() }));
+  await waitFor('the saved settings are shown again', () => page.evaluate((size) => document.documentElement.style.getPropertyValue('--editor-font-size') === size + 'px', saved.fontSize));
+  assert.equal(await shownSidebar(), from + 50);
+
+  const back = await press();
+  await page.mouse.move(back.x - 50, back.y, { steps: 4 });
+  await page.mouse.up();
+  await waitFor('the sidebar width is back', () => readNotes().settings.sidebarWidth === from);
 });
 
 test('layout: panes scroll with the wheel; the note list hides and follows the open note\'s folder', { timeout: 60000 }, async () => {
