@@ -3124,9 +3124,15 @@ test('drag handles resize the sidebar and list, persist, clamp, and reset on dou
     const events = [];
     window.__resizerEvents = events;
     window.__resizerWatch = new AbortController();
+    const note = (text) => { if (events.length < 60) events.push(text); };
     for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) {
-      document.addEventListener(type, (e) => { if (events.length < 40) events.push(type + '@' + Math.round(e.clientX) + ':' + (e.target.id || e.target.className || e.target.tagName)); }, { capture: true, signal: window.__resizerWatch.signal });
+      document.addEventListener(type, (e) => note(type + '@' + Math.round(e.clientX) + ':' + (e.target.id || e.target.className || e.target.tagName)), { capture: true, signal: window.__resizerWatch.signal });
     }
+    window.addEventListener('resize', () => note('resize@' + innerWidth + 'x' + innerHeight), { signal: window.__resizerWatch.signal });
+    const appEl = document.getElementById('app');
+    const styles = new MutationObserver(() => note('width=' + appEl.style.getPropertyValue('--sidebar-w')));
+    styles.observe(appEl, { attributes: true, attributeFilter: ['style'] });
+    window.__resizerWatch.signal.addEventListener('abort', () => styles.disconnect());
   });
 
   try {
