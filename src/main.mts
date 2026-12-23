@@ -17,6 +17,7 @@ import { installAppMenu } from './app-menu.mts';
 import type { EditCommand } from './app-menu.mts';
 import { menuCommand } from './shared/menu-commands.mts';
 import { VaultManager } from './vaults.mts';
+import { startUnlessNativeHolds } from './native-lock.mts';
 import { drawIconBitmap } from './icon.mts';
 import os from 'node:os';
 import * as H from './shared/helpers.mts';
@@ -106,7 +107,13 @@ app.setPath('userData', DATA_DIR);
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  main();
+  startUnlessNativeHolds(DATA_DIR, {
+    start: main,
+    refuse: (message) => app.whenReady().then(() => {
+      dialog.showMessageBoxSync({ type: 'info', message, buttons: ['OK'] });
+      app.quit();
+    }),
+  });
 }
 
 function notesDirFor() {
