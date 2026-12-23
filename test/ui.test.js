@@ -3095,9 +3095,11 @@ test('drag handles resize the sidebar and list, persist, clamp, and reset on dou
   assert.equal(before.sidebar, 232);
   assert.equal(before.list, 300);
 
+  let pressedOn = null;
   const drag = async (selector, dx) => {
     const box = await page.locator(selector).boundingBox();
     const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    pressedOn = await page.evaluate(([px, py]) => { const hit = document.elementFromPoint(px, py); return hit ? hit.id || hit.className || hit.tagName : null; }, [x, y]);
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + dx / 2, y, { steps: 4 });
@@ -3105,8 +3107,31 @@ test('drag handles resize the sidebar and list, persist, clamp, and reset on dou
     await page.mouse.up();
   };
 
+  const sawWidths = async () => ({
+    saved: { sidebar: readNotes().settings.sidebarWidth, list: readNotes().settings.listWidth },
+    shown: await widths(),
+    pressedOn,
+    page: await page.evaluate(() => ({
+      events: window.__resizerEvents,
+      resizing: document.body.classList.contains('is-resizing'),
+      dragging: !!document.querySelector('.resizer.is-dragging'),
+      app: document.getElementById('app').className,
+      cssWidth: document.getElementById('app').style.getPropertyValue('--sidebar-w'),
+      toast: document.getElementById('toast').classList.contains('hidden') ? null : document.getElementById('toast').textContent,
+    })),
+  });
+  await page.evaluate(() => {
+    const events = [];
+    window.__resizerEvents = events;
+    window.__resizerWatch = new AbortController();
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) {
+      document.addEventListener(type, (e) => { if (events.length < 40) events.push(type + '@' + Math.round(e.clientX) + ':' + (e.target.id || e.target.className || e.target.tagName)); }, { capture: true, signal: window.__resizerWatch.signal });
+    }
+  });
+
   await drag('#sidebarResizer', 60);
-  await waitFor('sidebar width persisted', () => readNotes().settings.sidebarWidth === 292);
+  await waitFor('sidebar width persisted', () => readNotes().settings.sidebarWidth === 292, 6000, sawWidths);
+  await page.evaluate(() => window.__resizerWatch.abort());
   assert.equal((await widths()).sidebar, 292);
 
   await drag('#listResizer', -40);
