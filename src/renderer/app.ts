@@ -115,6 +115,12 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     }
   }
 
+  let paneDrag: { sidebar: number; list: number } | null = null;
+  function applySavedPaneWidths(settings: Settings) {
+    if (paneDrag) applyPaneWidths(paneDrag.sidebar, paneDrag.list);
+    else applyPaneWidths(settings.sidebarWidth, settings.listWidth);
+  }
+
   function applySettings(settings: Settings, opts?: { fromPeer?: boolean }) {
     state.settings = settings;
     applyTheme();
@@ -125,7 +131,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     el.tagsFold.classList.toggle('is-folded', !!settings.tagsCollapsed);
     syncListCollapsed();
     el.sortSelect.value = settings.sort;
-    applyPaneWidths(settings.sidebarWidth, settings.listWidth);
+    applySavedPaneWidths(settings);
     applyEditorLayout(settings);
     if (el.settingsDialog.open && settingsDirty()) previewSettings();
     if (opts && opts.fromPeer) return;
@@ -300,6 +306,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
       if (e.button !== 0) return;
       e.preventDefault();
       const start = currentPaneWidths();
+      paneDrag = { sidebar: start.sidebar, list: start.list };
       const startX = e.clientX;
       handle.setPointerCapture(e.pointerId);
       handle.classList.add('is-dragging');
@@ -308,6 +315,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
         const widths = { sidebar: start.sidebar, list: start.list };
         widths[mine] = start[mine] + (ev.clientX - startX);
         const fit = applyPaneWidths(widths.sidebar, widths.list);
+        paneDrag = fit;
         if (fit[other] !== start[other]) start[other] = fit[other];
       };
       const onUp = () => {
@@ -316,7 +324,8 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
         handle.removeEventListener('pointercancel', onUp);
         handle.classList.remove('is-dragging');
         document.body.classList.remove('is-resizing');
-        const widths = currentPaneWidths();
+        const widths = paneDrag || currentPaneWidths();
+        paneDrag = null;
         updateSettings({ sidebarWidth: widths.sidebar, listWidth: widths.list });
       };
       handle.addEventListener('pointermove', onMove);
@@ -3478,7 +3487,7 @@ type Command = { id: string; group: string; title: string; icon?: string; keys: 
     window.addEventListener('resize', () => {
       if (!state.settings) return;
       applySidebar();
-      applyPaneWidths(settingsNow().sidebarWidth, settingsNow().listWidth);
+      applySavedPaneWidths(settingsNow());
     });
 
     el.searchInput.addEventListener('input', () => {
