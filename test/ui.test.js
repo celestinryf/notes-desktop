@@ -3129,9 +3129,12 @@ test('drag handles resize the sidebar and list, persist, clamp, and reset on dou
     }
   });
 
-  await drag('#sidebarResizer', 60);
-  await waitFor('sidebar width persisted', () => readNotes().settings.sidebarWidth === 292, 6000, sawWidths);
-  await page.evaluate(() => window.__resizerWatch.abort());
+  try {
+    await drag('#sidebarResizer', 60);
+    await waitFor('sidebar width persisted', () => readNotes().settings.sidebarWidth === 292, 6000, sawWidths);
+  } finally {
+    await page.evaluate(() => window.__resizerWatch.abort());
+  }
   assert.equal((await widths()).sidebar, 292);
 
   await drag('#listResizer', -40);
