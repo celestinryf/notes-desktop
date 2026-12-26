@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { run, runBytes, AUTHOR } from './git-run.mts';
+import { sameEntry } from './same-entry.mts';
 
 type PullContext = {
   dir: string;
@@ -104,15 +105,125 @@ async function resolveConflicts(ctx: PullContext, mergedTree: string, entries: S
       copies.push(copy);
     }
   }
+  const tree = await editedTree(ctx, mergedTree, lines);
+  return tree ? { tree, copies } : null;
+}
+
+async function editedTree(ctx: PullContext, tree: string, lines: string[]) {
   const env = { GIT_INDEX_FILE: path.join(ctx.gitDir, 'notes-sync-index') };
   try {
-    if (!(await run(['read-tree', mergedTree], ctx.dir, 60000, undefined, env)).ok) return null;
+    if (!(await run(['read-tree', tree], ctx.dir, 60000, undefined, env)).ok) return null;
     if (!(await run(['update-index', '-z', '--index-info'], ctx.dir, 60000, lines.map((l) => l + '\0').join(''), env)).ok) return null;
     const written = await run(['write-tree'], ctx.dir, 60000, undefined, env);
-    return written.ok ? { tree: written.stdout.trim(), copies } : null;
+    return written.ok ? written.stdout.trim() : null;
   } finally {
     fs.rmSync(env.GIT_INDEX_FILE, { force: true });
   }
+}
+
+async function filesOf(dir: string, tree: string) {
+  const r = await run(['ls-tree', '-r', '-z', tree], dir, 120000);
+  return r.ok ? parseLsTree(r.stdout).filter((f) => isTracked(f.path)) : null;
+}
+
+function byLowerCase(files: TreeChange[]) {
+  const groups = new Map<string, TreeChange[]>();
+  for (const file of files) { const key = file.path.toLowerCase(); groups.set(key, (groups.get(key) || []).concat(file)); }
+  return groups;
+}
+
+type Names = { files: Set<string>, notes: Map<string, TreeChange[]>, folders: Map<string, string[]> };
+
+function namesOf(files: TreeChange[]): Names {
+  const folders = new Map<string, string[]>();
+  for (const { path: rel } of files) {
+    const parts = rel.split('/');
+    for (let depth = 1; depth < parts.length; depth++) {
+      const key = parts.slice(0, depth).join('/').toLowerCase();
+      const spellings = folders.get(key) || [];
+      if (!spellings.includes(parts[depth - 1])) folders.set(key, spellings.concat(parts[depth - 1]).sort());
+    }
+  }
+  return { files: new Set(files.map((f) => f.path)), notes: byLowerCase(files), folders };
+}
+
+function folderName(key: string, name: string, ours: Names, theirs: Names, base: Names) {
+  const [our = [], their = [], old = []] = [ours, theirs, base].map((names) => names.folders.get(key));
+  if (our.length > 1 || their.length > 1) return name;
+  if (!our.length) return their[0] || name;
+  return their.length && old[0] === our[0] ? their[0] : our[0];
+}
+
+function textsOfOneNote(key: string, merged: TreeChange[], ours: Names, theirs: Names, base: Names) {
+  const [our, their, old] = [ours, theirs, base].map((names) => names.notes.get(key) || []);
+  if (our.length !== 1 || their.length !== 1 || old.length !== 1) return null;
+  const [mine, other, before] = [our[0].newOid, their[0].newOid, old[0].newOid];
+  const isVersion = merged.every((f) => [mine, other, before].includes(f.newOid)) || merged.every((f) => f.newOid === merged[0].newOid);
+  if (!isVersion) return null;
+  if (mine === before) return { keep: other, copy: null };
+  return { keep: mine, copy: other === mine || other === before ? null : other };
+}
+
+async function settleSpellings(ctx: PullContext, merged: { tree: string, copies: string[] }, ours: string, theirs: string, stamp: string) {
+  const mergeBase = await run(['merge-base', ours, theirs], ctx.dir);
+  const files = await filesOf(ctx.dir, merged.tree);
+  const ourFiles = await filesOf(ctx.dir, ours), theirFiles = await filesOf(ctx.dir, theirs);
+  const baseFiles = mergeBase.ok ? await filesOf(ctx.dir, mergeBase.stdout.trim()) : [];
+  if (!files || !ourFiles || !theirFiles || !baseFiles) return null;
+  const inOurs = namesOf(ourFiles), inTheirs = namesOf(theirFiles), inBase = namesOf(baseFiles);
+  const absOf = (rel: string) => path.join(ctx.tree, ...rel.split('/'));
+  const settledPath = (rel: string) => {
+    const parts = rel.split('/');
+    let settled = '', parentsMatch = true;
+    parts.slice(0, -1).forEach((name, i) => {
+      const key = parts.slice(0, i + 1).join('/').toLowerCase();
+      const wanted = folderName(key, name, inOurs, inTheirs, inBase);
+      parentsMatch = parentsMatch && inBase.folders.get(key)?.length === 1 && ![inOurs, inTheirs].some((side) => (side.folders.get(key) || []).length > 1);
+      settled += (parentsMatch || sameEntry(absOf(settled + name), absOf(settled + wanted)) ? wanted : name) + '/';
+    });
+    return settled + parts[parts.length - 1];
+  };
+  const rank = (rel: string) => (inOurs.files.has(rel) ? 0 : 2) + (inTheirs.files.has(rel) ? 1 : 0);
+  const placed = files.map((file) => ({ file, rel: settledPath(file.path) }));
+  const kept = new Map<string, typeof placed[number]>();
+  const holders = new Map<string, typeof placed[number]>();
+  const claim = (claims: typeof kept, name: string, entry: typeof placed[number]) => {
+    const keep = claims.get(name);
+    if (!keep || rank(entry.file.path) < rank(keep.file.path)) claims.set(name, entry);
+  };
+  for (const entry of placed) {
+    claim(kept, entry.rel.toLowerCase(), entry);
+    claim(holders, entry.rel, entry);
+  }
+  const mergedNotes = byLowerCase(files);
+  const taken = new Set(kept.keys());
+  const copied = new Set<string>();
+  const removed: string[] = [], added: string[] = [], keeps: string[] = [];
+  const settledNames = new Map(placed.map(({ file, rel }) => [file.path, rel]));
+  const copies = merged.copies.map((copy) => settledNames.get(copy) || copy);
+  for (const entry of placed) {
+    const { file, rel } = entry;
+    const key = rel.toLowerCase();
+    const texts = textsOfOneNote(key, mergedNotes.get(key) || [], inOurs, inTheirs, inBase);
+    const holder = holders.get(rel) || entry;
+    const keep = !texts && holder !== entry ? holder : kept.get(key) || entry;
+    const sideBySide = [inOurs, inTheirs].some((side) => side.files.has(keep.file.path) && side.files.has(file.path));
+    const isDouble = keep !== entry && (rel === keep.rel || (!sideBySide && (!!texts || sameEntry(absOf(keep.file.path), absOf(file.path)))));
+    if (!isDouble && rel === file.path) continue;
+    removed.push('0 ' + '0'.repeat(40) + '\t' + file.path);
+    if (!isDouble) { added.push(file.mode + ' ' + file.newOid + ' 0\t' + rel); continue; }
+    if (texts) keeps.push(keep.file.mode + ' ' + texts.keep + ' 0\t' + keep.rel);
+    const other = texts ? texts.copy : file.newOid === keep.file.newOid ? null : file.newOid;
+    if (!other || copied.has(key + '\0' + other)) continue;
+    copied.add(key + '\0' + other);
+    const copy = conflictName(keep.rel, stamp, (c) => taken.has(c.toLowerCase()) || fs.existsSync(absOf(c)));
+    taken.add(copy.toLowerCase());
+    copies.push(copy);
+    added.push(file.mode + ' ' + other + ' 0\t' + copy);
+  }
+  if (!removed.length) return merged;
+  const tree = await editedTree(ctx, merged.tree, removed.concat(added, keeps));
+  return tree ? { tree, copies } : null;
 }
 
 type Look = { oid: string, mtimeMs: number, size: number };
@@ -160,6 +271,30 @@ function renameByCase(from: string, to: string, data: Buffer) {
   return true;
 }
 
+function respellFolder(parent: string, name: string) {
+  const wanted = path.join(parent, name);
+  if (!fs.existsSync(wanted)) return;
+  const entries = fs.readdirSync(parent);
+  if (entries.includes(name)) return;
+  const plain = (text: string) => text.normalize('NFC').toLowerCase();
+  const onDisk = entries.find((entry) => plain(entry) === plain(name) && sameEntry(path.join(parent, entry), wanted));
+  if (onDisk) fs.renameSync(path.join(parent, onDisk), wanted);
+}
+
+function respellFolders(tree: string, changes: TreeChange[]) {
+  const folders = new Set(changes.flatMap((c) => (c.newOid && c.path.includes('/') ? [c.path.slice(0, c.path.lastIndexOf('/'))] : [])));
+  const settled = new Set<string>();
+  for (const folder of [...folders].sort()) {
+    let parent = tree;
+    for (const name of folder.split('/')) {
+      const wanted = path.join(parent, name);
+      if (!settled.has(wanted)) respellFolder(parent, name);
+      settled.add(wanted);
+      parent = wanted;
+    }
+  }
+}
+
 function writeCopy(ctx: PullContext, file: string, data: Buffer, stamp: string) {
   const dir = path.dirname(file);
   const copy = path.join(dir, conflictName(path.basename(file), stamp, (c) => fs.existsSync(path.join(dir, c))));
@@ -173,40 +308,54 @@ async function blobOf(ctx: PullContext, c: TreeChange) {
   return data;
 }
 
-async function applyChanges(ctx: PullContext, changes: TreeChange[], stamp: string) {
+async function withSurvivors(ctx: PullContext, changes: TreeChange[], target: string) {
   const relevant = changes.filter((c) => isTracked(c.path));
+  const arriving = new Set(relevant.filter((c) => c.newOid).map((c) => c.path.toLowerCase()));
+  const lone = relevant.filter((c) => !c.newOid && !arriving.has(c.path.toLowerCase()));
+  if (!lone.length) return relevant;
+  const files = await filesOf(ctx.dir, target);
+  if (!files) return null;
+  const left = byLowerCase(files);
+  const absOf = (rel: string) => path.join(ctx.tree, ...rel.split('/'));
+  return relevant.concat([...new Set(lone.flatMap((c) => (left.get(c.path.toLowerCase()) || []).filter((f) => sameEntry(absOf(f.path), absOf(c.path))).slice(0, 1)))]);
+}
+
+async function applyChanges(ctx: PullContext, relevant: TreeChange[], stamp: string) {
   const absOf = (rel: string) => path.join(ctx.tree, ...rel.split('/'));
   const looks = await lookAtFiles(ctx.dir, relevant.map((c) => absOf(c.path)));
   const changed: string[] = [];
   const copies: string[] = [];
-  const byName = new Map<string, TreeChange[]>();
-  for (const c of relevant) { const key = c.path.toLowerCase(); byName.set(key, (byName.get(key) || []).concat(c)); }
+  const byName = byLowerCase(relevant);
+  respellFolders(ctx.tree, relevant);
+  const same = (one: TreeChange, other: TreeChange) => sameEntry(absOf(one.path), absOf(other.path));
+  const lookOf = (c: TreeChange) => looks.get(absOf(c.path)) || null;
   for (const group of byName.values()) {
-    const gone = group.find((c) => !c.newOid);
-    const arriving = group.find((c) => c.newOid);
-    if (gone && arriving && gone.path !== arriving.path) {
-      const from = absOf(gone.path), to = absOf(arriving.path);
-      const look = looks.get(from) || null;
+    const leaving = group.filter((c) => !c.newOid);
+    const placed: TreeChange[] = [];
+    for (const arriving of group.filter((c) => c.newOid)) {
+      const to = absOf(arriving.path);
       const data = await blobOf(ctx, arriving);
-      const moved = !look ? writeIfStill(to, data, null)
-        : look.oid === gone.oldOid && stillAsLooked(from, look) ? renameByCase(from, to, data)
-        : look.oid === arriving.newOid;
-      if (moved) changed.push(arriving.path);
-      else copies.push(writeCopy(ctx, to, data, stamp));
-      continue;
-    }
-    for (const c of group) {
-      const file = absOf(c.path);
-      const look = looks.get(file) || null;
-      const untouched = (look ? look.oid : null) === c.oldOid;
-      if (!c.newOid) {
-        if (untouched && look && stillAsLooked(file, look)) { await ctx.discard(file); changed.push(c.path); }
+      const twin = placed.find((c) => same(c, arriving));
+      if (twin) {
+        if (twin.newOid !== arriving.newOid) copies.push(writeCopy(ctx, to, data, stamp));
         continue;
       }
-      if (look && look.oid === c.newOid) continue;
-      const data = await blobOf(ctx, c);
-      if (untouched && writeIfStill(file, data, look)) changed.push(c.path);
-      else copies.push(writeCopy(ctx, file, data, stamp));
+      const isNewName = !arriving.oldOid && !fs.existsSync(to);
+      const gone = leaving.find((c) => lookOf(c)?.oid === c.oldOid && (isNewName || same(c, arriving)));
+      const look = lookOf(gone || arriving);
+      placed.push(arriving);
+      if (gone) leaving.splice(leaving.indexOf(gone), 1);
+      else if (look && look.oid === arriving.newOid) continue;
+      const moved = gone ? stillAsLooked(absOf(gone.path), look) && renameByCase(absOf(gone.path), to, data)
+        : (look ? look.oid : null) === arriving.oldOid && writeIfStill(to, data, look);
+      if (moved) changed.push(arriving.path);
+      else copies.push(writeCopy(ctx, to, data, stamp));
+    }
+    for (const gone of leaving) {
+      const look = lookOf(gone);
+      if (!look || look.oid !== gone.oldOid || placed.some((c) => same(c, gone)) || !stillAsLooked(absOf(gone.path), look)) continue;
+      await ctx.discard(absOf(gone.path));
+      changed.push(gone.path);
     }
   }
   return { changed, copies };
@@ -239,17 +388,21 @@ async function pullInto(ctx: PullContext): Promise<PullResult> {
     if (!/^[0-9a-f]{40,64}$/.test(tree)) return { ok: false, error: 'merge failed: ' + (m.error || 'no tree') };
     const resolved = entries.length ? await resolveConflicts(ctx, tree, entries, stamp) : { tree, copies: [] };
     if (!resolved) return { ok: false, error: 'could not settle the conflicts' };
-    const commit = await run(AUTHOR.concat(['commit-tree', resolved.tree, '-p', ours, '-p', theirs, '-m', 'sync ' + stamp]), ctx.dir, 60000);
+    const settled = await settleSpellings(ctx, resolved, ours, theirs, stamp);
+    if (!settled) return { ok: false, error: 'could not settle the conflicts' };
+    const commit = await run(AUTHOR.concat(['commit-tree', settled.tree, '-p', ours, '-p', theirs, '-m', 'sync ' + stamp]), ctx.dir, 60000);
     if (!commit.ok) return { ok: false, error: commit.error || 'could not record the merge' };
     target = commit.stdout.trim();
     merged = true;
-    mergeCopies = resolved.copies;
+    mergeCopies = settled.copies;
   }
   const diff = ours
     ? await run(['diff-tree', '-r', '-z', '--no-renames', '--raw', ours, target], ctx.dir, 120000)
     : await run(['ls-tree', '-r', '-z', target], ctx.dir, 120000);
   if (!diff.ok) return { ok: false, error: diff.error || 'could not compare versions' };
-  const applied = await applyChanges(ctx, ours ? parseDiffTree(diff.stdout) : parseLsTree(diff.stdout), stamp);
+  const changes = await withSurvivors(ctx, ours ? parseDiffTree(diff.stdout) : parseLsTree(diff.stdout), target);
+  if (!changes) return { ok: false, error: 'could not list the new version' };
+  const applied = await applyChanges(ctx, changes, stamp);
   const moved = await run(['update-ref', '-m', 'notes sync', 'HEAD', target].concat(ours ? [ours] : []), ctx.dir);
   if (!moved.ok) return { ok: false, error: moved.error || 'could not move to the new version' };
   const reset = await run(['read-tree', target], ctx.dir, 120000);

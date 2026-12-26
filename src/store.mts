@@ -6,6 +6,7 @@ import { isObjectLike, isRecord } from './shared/helpers.mts';
 import * as Themes from './shared/themes.mts';
 import { isMacPlatform, systemBinOf } from './shared/primary-key.mts';
 import * as F from './files.mts';
+import { sameEntry } from './same-entry.mts';
 import * as L from './lock.mts';
 import * as FM from './shared/front-matter.mts';
 import { VaultLinker, nameHints } from './vault-links.mts';
@@ -294,14 +295,6 @@ type FileUndo =
   | { kind: 'made-dir'; dir: string }
   | { kind: 'removed-dir'; dir: string }
   | { kind: 'rewrote'; file: string; before: Buffer | null };
-
-function sameEntry(a: string, b: string) {
-  try {
-    const x = fs.statSync(a, { bigint: true });
-    const y = fs.statSync(b, { bigint: true });
-    return x.dev === y.dev && x.ino === y.ino;
-  } catch (_) { return false; }
-}
 
 function renamedName(from: string, current: string, base: string, ext: string) {
   const dir = path.dirname(from);
