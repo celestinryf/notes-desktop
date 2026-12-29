@@ -379,10 +379,12 @@ class GitSync {
     if (!url && have) changed = await run(['remote', 'remove', 'origin'], this.dir);
     else if (url && !have) changed = await run(['remote', 'add', '--', 'origin', url], this.dir);
     else if (url && have !== url) changed = await run(['remote', 'set-url', '--', 'origin', url], this.dir);
-    const error = changed && !changed.ok ? changed.error : null;
-    const remote = url && error ? await origin() : url;
+    const failure = changed && !changed.ok ? changed.error : null;
+    const kept = failure && url ? await origin() : '';
+    const remote = kept || url;
+    const error = kept && kept === url ? null : failure;
     const last = this.state.lastError;
-    const fresh = this.state.remote === remote ? {} : { lastPushAt: null, lastError: isRemoteFailure(last) ? this._linkedNotice() : last };
+    const fresh = this._stillSet(remote) ? {} : { lastPushAt: null, lastError: isRemoteFailure(last) ? this._linkedNotice() : last };
     this._set({ remote, ...fresh, ...(error ? { lastError: 'sync failed: ' + error } : {}) });
   }
 
@@ -498,9 +500,9 @@ class GitSync {
     if (!this.state.enabled || !this.state.remote) return { ok: false, skipped: 'no remote' };
     this.lastSyncTry = this.now();
     return this._serial(async () => {
-      const remote = this.state.remote;
       const committed = await this._commitNow();
       if (!committed.ok) return committed;
+      const remote = this.state.remote;
       const pulled = await this._pull(remote);
       if (!pulled.ok) return pulled;
       return this._pushNow(remote);

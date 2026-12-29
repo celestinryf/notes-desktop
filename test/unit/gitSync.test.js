@@ -182,10 +182,66 @@ test('a remote that git could not change is not called by the new name', { skip:
   assert.equal(sync.status().remote, '', 'a cleared remote gets nothing more, also when git could not remove it');
   assert.match(sync.status().lastError || '', /^sync failed: /);
   fs.rmSync(lock);
+  await sync.configure({ gitEnabled: true, gitRemote: '' });
+  assert.equal(sync.status().lastError, null, 'clearing it again works, and nothing is left to sync');
   await sync.configure({ gitEnabled: true, gitRemote: second });
   const { remote, lastPushAt, lastError } = sync.status();
   assert.deepEqual({ remote, lastPushAt, lastError }, { remote: second, lastPushAt: null, lastError: null });
   assert.equal(git(sync.dir, ['remote', 'get-url', 'origin']), second);
+});
+
+test('a remote that git could not read or add stays set, so the backup goes on or keeps saying why not', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const dir = tmp();
+  const remote = bareRepo();
+  const edit = (text) => fs.writeFileSync(path.join(dir, 'notes.json'), text);
+  const settings = { gitEnabled: true, gitRemote: remote };
+  edit('{"v":1}');
+  const before = new GitSync(dir, { debounceMs: 10 });
+  await before.configure({ gitEnabled: true, gitRemote: '' });
+  const lock = path.join(before.gitDir, 'config.lock');
+  fs.writeFileSync(lock, '');
+  await before.configure(settings);
+  await before.commit();
+  assert.equal(before.status().remote, remote);
+  assert.match(before.status().lastError || '', /^push failed: /, 'a version later it still says that nothing arrives');
+  fs.rmSync(lock);
+  await before.configure(settings);
+  assert.deepEqual(await before.push(), { ok: true });
+
+  const config = path.join(before.gitDir, 'config');
+  const readable = fs.readFileSync(config, 'utf8');
+  fs.writeFileSync(config, '[');
+  const restarted = new GitSync(dir, { debounceMs: 10 });
+  await restarted.configure(settings);
+  assert.match(restarted.status().lastError || '', /^sync failed: /);
+  fs.writeFileSync(config, readable);
+  edit('{"v":2}');
+  assert.deepEqual(await restarted.commit(), { ok: true });
+  assert.equal(git(remote, ['rev-list', '--count', 'main']), '2', 'the next version arrives');
+  assert.equal(restarted.status().lastError, null);
+});
+
+test('the same remote set twice at once is no failure', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const sync = new GitSync(tmp(), { debounceMs: 10 });
+  await sync.configure({ gitEnabled: true, gitRemote: '' });
+  const settings = { gitEnabled: true, gitRemote: bareRepo() };
+  await Promise.all([sync.configure(settings), sync.configure(settings)]);
+  assert.equal(sync.status().remote, settings.gitRemote);
+  assert.equal(sync.status().lastError, null);
+});
+
+test('a remote set while a sync saves its version is the one that sync reaches', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const dir = tmp();
+  const [first, second] = [bareRepo(), bareRepo()];
+  fs.writeFileSync(path.join(dir, 'notes.json'), '{"v":1}');
+  const sync = new GitSync(dir, { debounceMs: 10 });
+  await sync.configure({ gitEnabled: true, gitRemote: first });
+  const commitNow = sync._commitNow.bind(sync);
+  sync._commitNow = async () => { const r = await commitNow(); await sync.configure({ gitEnabled: true, gitRemote: second }); return r; };
+  assert.deepEqual(await sync.sync(), { ok: true });
+  assert.equal(git(first, ['for-each-ref']), '');
+  assert.equal(git(second, ['rev-list', '--count', 'main']), '1');
+  assert.ok(sync.status().lastPushAt);
 });
 
 test('an address that is no repository clears the remote and its last push', { skip: !gitAvailable && 'git not installed' }, async () => {
