@@ -634,6 +634,137 @@ test('a folder that cannot be renamed yet fails the sync, and the next one finis
   assert.deepEqual(b.files(), ['Folder/Note.md']);
 });
 
+const SYNC_TEMP = /\.notes-sync-\d+\.tmp$/;
+const TYPED = 'typed while the sync ran\n';
+const FROM_A = 'words from A\n';
+const FROM_PROGRAM = 'from another program\n';
+const textsOf = (c) => c.files().map((f) => fs.readFileSync(path.join(c.tree, f), 'utf8')).sort();
+const headOf = (c) => git(c.sync.dir, ['rev-parse', 'HEAD']);
+
+function reportsOf(c) {
+  const reported = [];
+  c.sync.onPulled = (pulled) => { reported.push(...pulled.copies); };
+  return reported;
+}
+
+async function syncWithMeddling(t, c, { onNote = () => {}, onCopy }) {
+  const reported = reportsOf(c);
+  const before = headOf(c);
+  const write = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+    write(file, ...rest);
+    const target = String(file).replace(SYNC_TEMP, '');
+    if (target !== String(file)) (target.includes(' (conflict ') ? onCopy : onNote)(target);
+  });
+  const result = await c.sync.sync();
+  t.mock.restoreAll();
+  return { b: c, reported, before, result };
+}
+
+const takeName = (copy) => fs.appendFileSync(copy, FROM_PROGRAM);
+
+async function syncWhileTyping(t, onCopy) {
+  const { a, b } = await syncedComputers({ 'Note.md': 'start\n' });
+  fs.writeFileSync(path.join(a.tree, 'Note.md'), FROM_A);
+  assert.equal((await a.sync.sync()).ok, true);
+  return { a, ...await syncWithMeddling(t, b, { onNote: (note) => fs.writeFileSync(note, TYPED), onCopy }) };
+}
+
+function assertNothingMerged({ b, reported, before, result }) {
+  assert.equal(result.ok, false);
+  assert.match(result.error, /^could not write the conflict copy Note \(conflict [^)]+\)\.md$/);
+  assert.equal(b.sync.status().lastError, 'sync failed: ' + result.error);
+  assert.deepEqual(reported, []);
+  assert.equal(headOf(b), before);
+}
+
+async function assertEveryTextKept({ a, b, reported }, texts) {
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  assert.deepEqual(a.files(), b.files());
+  for (const c of [a, b]) {
+    assert.deepEqual(textsOf(c), texts);
+    assert.equal(fs.readFileSync(path.join(c.tree, 'Note.md'), 'utf8'), TYPED);
+  }
+  assert.equal(reported.length, 1);
+  assert.equal(fs.readFileSync(path.join(b.tree, reported[0]), 'utf8'), FROM_A);
+  assert.equal(b.sync.status().lastError, null);
+}
+
+test('text that arrives while the note is being typed in is kept in a conflict copy, reported once', { skip: !gitAvailable && 'git not installed' }, async (t) => {
+  const synced = await syncWhileTyping(t, () => {});
+  assert.deepEqual(synced.result, { ok: true });
+  assert.deepEqual(textsOf(synced.b), [TYPED, FROM_A]);
+  await assertEveryTextKept(synced, [TYPED, FROM_A]);
+});
+
+test('a conflict copy whose name is taken at the last moment fails the sync, and the next one keeps every text', { skip: !gitAvailable && 'git not installed' }, async (t) => {
+  const synced = await syncWhileTyping(t, takeName);
+  assertNothingMerged(synced);
+  assert.deepEqual(textsOf(synced.b), [FROM_PROGRAM, TYPED]);
+  await assertEveryTextKept(synced, [FROM_PROGRAM, TYPED, FROM_A]);
+});
+
+for (const taken of [true, false]) {
+  test('a conflict copy is not written when the disk cannot say whether its name is free, and the name is ' + (taken ? 'taken' : 'free'), { skip: !gitAvailable && 'git not installed' }, async (t) => {
+    const synced = await syncWhileTyping(t, (copy) => {
+      if (taken) takeName(copy);
+      const stat = fs.statSync;
+      t.mock.method(fs, 'statSync', (file, ...rest) => { if (file === copy) throw Object.assign(new Error('EPERM: busy'), { code: 'EPERM' }); return stat(file, ...rest); });
+    });
+    assertNothingMerged(synced);
+    const others = taken ? [FROM_PROGRAM] : [];
+    assert.deepEqual(textsOf(synced.b), others.concat(TYPED), 'the other file is untouched and no temporary file is left');
+    await assertEveryTextKept(synced, others.concat(TYPED, FROM_A));
+  });
+}
+
+test('a sync that fails on its second conflict copy keeps every text of both notes', { skip: !gitAvailable && 'git not installed' }, async (t) => {
+  const { a, b } = await syncedComputers({ 'First.md': 'start\n', 'Note.md': 'start\n' });
+  for (const name of ['First.md', 'Note.md']) fs.writeFileSync(path.join(a.tree, name), name + ' from A\n');
+  assert.equal((await a.sync.sync()).ok, true);
+  const synced = await syncWithMeddling(t, b, {
+    onNote: (note) => fs.writeFileSync(note, path.basename(note) + ' typed\n'),
+    onCopy: (copy) => { if (path.basename(copy).startsWith('Note ')) takeName(copy); },
+  });
+  assertNothingMerged(synced);
+  assert.deepEqual(textsOf(b), ['First.md from A\n', 'First.md typed\n', 'Note.md typed\n', FROM_PROGRAM]);
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  assert.deepEqual(a.files(), b.files());
+  for (const c of [a, b]) {
+    assert.deepEqual([...new Set(textsOf(c))], ['First.md from A\n', 'First.md typed\n', 'Note.md from A\n', 'Note.md typed\n', FROM_PROGRAM]);
+    for (const name of ['First.md', 'Note.md']) assert.equal(fs.readFileSync(path.join(c.tree, name), 'utf8'), name + ' typed\n');
+  }
+});
+
+test('a note kept out of history is never changed when the copy of an arriving note cannot be written', { skip: !gitAvailable && 'git not installed' }, async (t) => {
+  const { a, b } = await syncedComputers({ 'Start.md': 'start\n' });
+  const secret = 'only on this computer\n';
+  const privateNote = path.join(b.tree, 'Note.md');
+  fs.writeFileSync(privateNote, secret);
+  b.sync.keptOut = () => [{ id: 'private', filePath: privateNote }];
+  fs.writeFileSync(path.join(a.tree, 'Note.md'), FROM_A);
+  assert.equal((await a.sync.sync()).ok, true);
+  const synced = await syncWithMeddling(t, b, { onCopy: takeName });
+  assertNothingMerged(synced);
+  assert.deepEqual(textsOf(b), [FROM_PROGRAM, secret, 'start\n']);
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  assert.equal(fs.readFileSync(privateNote, 'utf8'), secret);
+  assert.deepEqual(textsOf(b), [FROM_PROGRAM, secret, 'start\n', FROM_A]);
+  assert.deepEqual(textsOf(a), [FROM_PROGRAM, 'start\n', FROM_A]);
+  for (const c of [a, b]) assert.equal(git(c.sync.dir, ['log', '--all', '--format=%h', '-S', secret.trim()]), '');
+});
+
+test('two notes that arrive under one name on this disk are not merged when the copy of the second cannot be written', { skip: !gitAvailable && 'git not installed' }, async (t) => {
+  const { a, elsewhere } = await syncedComputers({ 'Start.md': 'start\n' });
+  elsewhere({ 'NOTE.md': 'second\n', 'Note.md': 'first\n', 'Start.md': 'start\n' });
+  const stat = fs.statSync;
+  t.mock.method(fs, 'statSync', (file, ...rest) => stat(file === path.join(a.tree, 'Note.md') ? path.join(a.tree, 'NOTE.md') : file, ...rest));
+  assertNothingMerged(await syncWithMeddling(t, a, { onCopy: takeName }));
+  assert.deepEqual(textsOf(a), [FROM_PROGRAM, 'second\n', 'start\n']);
+  for (let i = 0; i < 3; i++) assert.equal((await a.sync.sync()).ok, true);
+  assert.deepEqual(textsOf(a), ['first\n', FROM_PROGRAM, 'second\n', 'start\n']);
+});
+
 test('a case-only rename outside ASCII leaves one name', { skip: !gitAvailable && 'git not installed' }, async () => {
   const { a } = await syncedComputers({ 'école.md': 'school\n' });
   fs.renameSync(path.join(a.tree, 'école.md'), path.join(a.tree, 'École.md'));
