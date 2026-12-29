@@ -354,7 +354,7 @@ class GitSync {
     if (!this.state.enabled) { this._set({ pending: false }); return this.status(); }
     if (!(await this.available())) { this._set({ lastError: 'Notes could not start git.' }); return this.status(); }
     await this.ensureRepo();
-    if (wantedRemote && /^-/.test(wantedRemote)) { this._set({ lastError: 'That does not look like a repository URL.' }); await this.syncRemote(''); }
+    if (wantedRemote && /^-/.test(wantedRemote)) { this._set({ remote: '', lastError: 'That does not look like a repository URL.' }); await this.syncRemote(''); }
     else await this.syncRemote(wantedRemote);
     await this.refreshCounts();
     return this.status();
