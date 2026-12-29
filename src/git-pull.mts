@@ -240,8 +240,8 @@ async function lookAtFiles(dir: string, files: string[]) {
 }
 
 function stillAsLooked(file: string, look: Look | null) {
-  let st: fs.Stats | null = null;
-  try { st = fs.statSync(file); } catch (_) {  }
+  let st: fs.Stats | undefined;
+  try { st = fs.statSync(file, { throwIfNoEntry: false }); } catch (_) { return false; }
   if (!look) return !st;
   return !!st && st.mtimeMs === look.mtimeMs && st.size === look.size;
 }
@@ -298,8 +298,9 @@ function respellFolders(tree: string, changes: TreeChange[]) {
 function writeCopy(ctx: PullContext, file: string, data: Buffer, stamp: string) {
   const dir = path.dirname(file);
   const copy = path.join(dir, conflictName(path.basename(file), stamp, (c) => fs.existsSync(path.join(dir, c))));
-  writeIfStill(copy, data, null);
-  return path.relative(ctx.tree, copy).split(path.sep).join('/');
+  const rel = path.relative(ctx.tree, copy).split(path.sep).join('/');
+  if (!writeIfStill(copy, data, null)) throw new Error('could not write the conflict copy ' + rel);
+  return rel;
 }
 
 async function blobOf(ctx: PullContext, c: TreeChange) {
