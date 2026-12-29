@@ -31,6 +31,8 @@ type KeptOut = { id: string; filePath: string | null };
 type SeenFile = { mtimeMs: number; size: number; hash: string };
 type Pulled = { changed: string[], copies: string[] };
 
+const isRemoteFailure = (error: string | null) => !!error && /^(push|sync) failed/.test(error);
+
 
 
 const ignoreLine = (rel: string) => '/' + rel.replace(/[\\*?[\]!#]/g, '\\$&').replace(/ $/, '\\ ');
@@ -316,7 +318,7 @@ class GitSync {
 
   _keptError() {
     const last = this.state.lastError;
-    return last && /^(push|sync) failed/.test(last) ? last : this._linkedNotice();
+    return isRemoteFailure(last) ? last : this._linkedNotice();
   }
 
   _linkedNotice() {
@@ -375,7 +377,9 @@ class GitSync {
     if (!url && have) await run(['remote', 'remove', 'origin'], this.dir);
     else if (url && !have) await run(['remote', 'add', '--', 'origin', url], this.dir);
     else if (url && have !== url) await run(['remote', 'set-url', '--', 'origin', url], this.dir);
-    this._set({ remote: url || '' });
+    const last = this.state.lastError;
+    const fresh = this.state.remote === url ? {} : { lastPushAt: null, lastError: isRemoteFailure(last) ? this._linkedNotice() : last };
+    this._set({ remote: url, ...fresh });
   }
 
   async refreshCounts() {
@@ -503,15 +507,22 @@ class GitSync {
   }
 
   async _pushNow(): Promise<GitResult> {
-    const r = await run(['push', '-q', '-u', 'origin', 'HEAD:main'], this.dir, 60000, undefined, this.remoteEnv(this.state.remote));
-    if (!r.ok) { this._set({ lastError: 'push failed: ' + r.error }); await this._checkAuth(r.error); return { ok: false, error: r.error }; }
-    this._set({ lastPushAt: this.now(), lastError: this._linkedNotice() });
+    const remote = this.state.remote;
+    const r = await run(['push', '-q', '-u', 'origin', 'HEAD:main'], this.dir, 60000, undefined, this.remoteEnv(remote));
+    if (!r.ok) return this._remoteFailed(remote, 'push failed: ', r.error);
+    if (this.state.remote === remote) this._set({ lastPushAt: this.now(), lastError: this._linkedNotice() });
     return { ok: true };
   }
 
-  async _checkAuth(error: string | null) {
+  async _remoteFailed(remote: string, what: 'push failed: ' | 'sync failed: ', error: string | null): Promise<GitResult> {
+    if (this.state.remote === remote) this._set({ lastError: what + error });
+    await this._checkAuth(remote, error);
+    return { ok: false, error };
+  }
+
+  async _checkAuth(remote: string, error: string | null) {
     if (!isAuthFailure(error)) return;
-    try { await this.onAuthFailed(this.state.remote); } catch (err) { console.error('[sync] checking the sign-in', err); }
+    try { await this.onAuthFailed(remote); } catch (err) { console.error('[sync] checking the sign-in', err); }
   }
 
   async _pushOrSync(): Promise<GitResult> {
@@ -528,10 +539,11 @@ class GitSync {
     if (!tree) return { ok: true };
     const owned = await this._ownedLinked();
     if (!owned) { this._set({ lastError: 'sync failed: could not read which files this PC keeps' }); return { ok: false, error: 'could not read the index' }; }
+    const remote = this.state.remote;
     let r: PullResult;
-    try { r = await pullInto({ dir: this.dir, gitDir: this.gitDir, tree, now: this.now, discard: this.discardFile, env: this.remoteEnv(this.state.remote) }); }
+    try { r = await pullInto({ dir: this.dir, gitDir: this.gitDir, tree, now: this.now, discard: this.discardFile, env: this.remoteEnv(remote) }); }
     catch (err) { r = { ok: false, error: err instanceof Error ? err.message : String(err) }; }
-    if (!r.ok) { this._set({ lastError: 'sync failed: ' + r.error }); await this._checkAuth(r.error); return { ok: false, error: r.error }; }
+    if (!r.ok) return this._remoteFailed(remote, 'sync failed: ', r.error);
     if (r.changed.length || r.copies.length || r.merged) {
       await this.refreshCounts();
       try { await this.onPulled({ changed: r.changed, copies: r.copies }); } catch (err) { console.error('[sync] after a pull', err); }

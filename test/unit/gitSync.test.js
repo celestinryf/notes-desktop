@@ -105,6 +105,97 @@ test('pushes to a remote after committing and reports push failures', { skip: !g
   assert.throws(() => git(sync.dir, ['remote', 'get-url', 'origin']), 'remote removed when cleared');
 });
 
+function bareRepo() {
+  const dir = tmp();
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', dir]);
+  return dir;
+}
+
+test('another remote starts as not synced: it takes over neither the last push nor the failed push of the one before', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const dir = tmp();
+  const [first, second] = [bareRepo(), bareRepo()];
+  fs.writeFileSync(path.join(dir, 'notes.json'), '{"v":1}');
+  const sync = new GitSync(dir, { debounceMs: 10 });
+  const seen = [];
+  sync.onChange = (s) => seen.push(s);
+  await sync.configure({ gitEnabled: true, gitRemote: first });
+  await sync.commit();
+  const pushedAt = sync.status().lastPushAt;
+  assert.ok(pushedAt);
+  await sync.configure({ gitEnabled: true, gitRemote: first });
+  assert.equal(sync.status().lastPushAt, pushedAt, 'the same remote again keeps its last push');
+
+  await sync.configure({ gitEnabled: true, gitRemote: second });
+  assert.deepEqual(await sync.commit(), { ok: true, nothingToCommit: true });
+  assert.equal(git(second, ['for-each-ref']), '', 'nothing was sent to the second remote');
+  assert.equal(sync.status().lastPushAt, null);
+  assert.deepEqual(seen.filter((s) => s.remote === second && s.lastPushAt !== null), [], 'no status on the way called it synced');
+  assert.deepEqual(await sync.push(), { ok: true });
+  assert.ok(sync.status().lastPushAt, 'its own push counts');
+
+  await sync.configure({ gitEnabled: true, gitRemote: path.join(first, 'does-not-exist') });
+  assert.equal((await sync.push()).ok, false);
+  assert.match(sync.status().lastError || '', /^push failed/);
+  await sync.configure({ gitEnabled: true, gitRemote: path.join(first, 'does-not-exist') });
+  assert.match(sync.status().lastError || '', /^push failed/, 'the same remote again keeps its failure');
+  await sync.configure({ gitEnabled: true, gitRemote: second });
+  assert.deepEqual(await sync.commit(), { ok: true, nothingToCommit: true });
+  assert.equal(sync.status().lastError, null);
+
+  assert.deepEqual(await sync.push(), { ok: true });
+  await sync.configure({ gitEnabled: true, gitRemote: '' });
+  await sync.configure({ gitEnabled: true, gitRemote: second });
+  assert.equal(sync.status().lastPushAt, null, 'a cleared remote forgets its last push');
+});
+
+test('another remote keeps an error that is not about the remote', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const dir = tmp();
+  fs.mkdirSync(path.join(dir, 'notes.json'));
+  const sync = new GitSync(dir, { debounceMs: 10 });
+  await sync.configure({ gitEnabled: true, gitRemote: bareRepo() });
+  assert.equal((await sync.commit()).ok, false);
+  const failure = sync.status().lastError;
+  assert.match(failure || '', /^snapshot failed/);
+  await sync.configure({ gitEnabled: true, gitRemote: bareRepo() });
+  assert.equal(sync.status().lastError, failure);
+
+  sync.linkedError = 'no';
+  sync._set({ lastError: 'sync failed: offline' });
+  await sync.configure({ gitEnabled: true, gitRemote: bareRepo() });
+  assert.equal(sync.status().lastError, 'Files outside the notes folder were not saved to history: no', 'the notice behind a failed sync comes back');
+});
+
+function heldRepo(exitCode) {
+  const dir = bareRepo();
+  fs.mkdirSync(path.join(dir, 'hooks'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'hooks', 'pre-receive'), '#!/bin/sh\n: > arrived\ni=0\nwhile [ ! -e go ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done\nexit ' + exitCode + '\n', { mode: 0o755 });
+  const arrived = async () => {
+    for (let i = 0; i < 800 && !fs.existsSync(path.join(dir, 'arrived')); i++) await new Promise((r) => setTimeout(r, 25));
+    assert.ok(fs.existsSync(path.join(dir, 'arrived')), 'the push reached the remote');
+  };
+  return { dir, arrived, letGo: () => fs.writeFileSync(path.join(dir, 'go'), '') };
+}
+
+test('a push still running when the remote changes says nothing about the new remote, whether it works or fails', { skip: !gitAvailable && 'git not installed' }, async () => {
+  for (const exitCode of [0, 1]) {
+    const dir = tmp();
+    const old = heldRepo(exitCode);
+    const next = bareRepo();
+    fs.writeFileSync(path.join(dir, 'notes.json'), '{"v":1}');
+    const sync = new GitSync(dir, { debounceMs: 10 });
+    await sync.configure({ gitEnabled: true, gitRemote: old.dir });
+    const pushing = sync.commit();
+    await old.arrived();
+    await sync.configure({ gitEnabled: true, gitRemote: next });
+    old.letGo();
+    await pushing;
+    assert.equal(git(old.dir, ['for-each-ref']) !== '', exitCode === 0, 'the push ran to its end');
+    assert.equal(git(next, ['for-each-ref']), '');
+    const { remote, lastPushAt, lastError } = sync.status();
+    assert.deepEqual({ remote, lastPushAt, lastError }, { remote: next, lastPushAt: null, lastError: null });
+  }
+});
+
 function refusingServer() {
   const server = http.createServer((req, res) => { req.resume(); res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="GitHub"' }); res.end(); });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
@@ -115,6 +206,37 @@ const pointGitHubAt = (base) => () => ({
   GIT_CONFIG_KEY_0: 'url.' + base + '/.insteadOf', GIT_CONFIG_VALUE_0: 'https://github.com/',
   GIT_CONFIG_KEY_1: 'credential.helper', GIT_CONFIG_VALUE_1: '',
   GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never',
+});
+
+test('a sync still running when the remote changes blames the remote it was for, not the new one', { skip: !gitAvailable && 'git not installed' }, async () => {
+  let arrive = () => {};
+  let letGo = () => {};
+  const arrived = new Promise((resolve) => { arrive = resolve; });
+  const held = new Promise((resolve) => { letGo = resolve; });
+  const server = http.createServer(async (req, res) => { req.resume(); arrive(); await held; res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="GitHub"' }); res.end(); });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const dir = tmp();
+    const tree = tmp();
+    fs.writeFileSync(path.join(tree, 'Groceries.md'), 'Lemons\n');
+    const checked = [];
+    const old = 'https://github.com/me/notes.git';
+    const next = bareRepo();
+    const sync = new GitSync(dir, { debounceMs: 10, workTree: () => tree, remoteEnv: pointGitHubAt('http://127.0.0.1:' + server.address().port), onAuthFailed: async (url) => { checked.push(url); } });
+    await sync.configure({ gitEnabled: true, gitRemote: old });
+    const syncing = sync.sync();
+    await arrived;
+    await sync.configure({ gitEnabled: true, gitRemote: next });
+    letGo();
+    const synced = await syncing;
+    assert.equal(synced.ok, false, 'whoever asked for the sync hears that it failed');
+    const { remote, lastPushAt, lastError } = sync.status();
+    assert.deepEqual({ remote, lastPushAt, lastError }, { remote: next, lastPushAt: null, lastError: null });
+    assert.deepEqual(checked, [old]);
+  } finally {
+    letGo();
+    await new Promise((done) => server.close(done));
+  }
 });
 
 test('a push or sync that GitHub refuses for the sign-in asks for the sign-in to be checked, once per attempt', { skip: !gitAvailable && 'git not installed' }, async () => {
