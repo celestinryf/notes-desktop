@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { run, runBytes, AUTHOR } from './git-run.mts';
 import { sameEntry } from './same-entry.mts';
+import { isRecord } from './shared/helpers.mts';
 
 type PullContext = {
   dir: string;
@@ -15,8 +16,12 @@ type PullResult = { ok: true, changed: string[], copies: string[], merged: boole
 type StageEntry = { mode: string, oid: string, stage: number, path: string };
 type TreeChange = { path: string, oldOid: string | null, newOid: string | null, mode: string };
 
+type Applied = { theirs: string | null, notes: Map<string, string | null> };
+
 const REMOTE_REF = 'refs/remotes/origin/main';
 const ZERO_OID = /^0+$/;
+const OID = /^[0-9a-f]{40,64}$/;
+const APPLIED_FILE = 'notes-sync-applied.json';
 const MAX_BLOB_BYTES = 256 * 1024 * 1024;
 
 const isTracked = (rel: string) => rel !== 'notes.json' && !rel.split('/')[0].startsWith('.');
@@ -28,6 +33,36 @@ async function commitOf(dir: string, ref: string) {
 
 async function isAncestor(dir: string, older: string, newer: string) {
   return (await run(['merge-base', '--is-ancestor', older, newer], dir)).ok;
+}
+
+const isInsideTree = (rel: string) => !rel.includes('\\') && !/^[A-Za-z]:/.test(rel) && rel.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+const noneApplied = (): Applied => ({ theirs: null, notes: new Map() });
+
+function readApplied(gitDir: string): Applied {
+  let text: string;
+  try { text = fs.readFileSync(path.join(gitDir, APPLIED_FILE), 'utf8'); }
+  catch (err) {
+    if (isRecord(err) && err.code === 'ENOENT') return noneApplied();
+    throw new Error('could not read which notes the last sync left unfinished: ' + (err instanceof Error ? err.message : String(err)), { cause: err });
+  }
+  let saved: unknown;
+  try { saved = JSON.parse(text); } catch (_) { return noneApplied(); }
+  if (!isRecord(saved) || typeof saved.theirs !== 'string' || !OID.test(saved.theirs) || !isRecord(saved.notes)) return noneApplied();
+  const isVersion = (oid: unknown): oid is string | null => oid === null || (typeof oid === 'string' && OID.test(oid));
+  const notes = new Map(Object.entries(saved.notes).flatMap(([rel, oid]): [string, string | null][] => (isInsideTree(rel) && isTracked(rel) && isVersion(oid) ? [[rel, oid]] : [])));
+  return { theirs: saved.theirs, notes };
+}
+
+function saveApplied(gitDir: string, applied: Applied) {
+  const file = path.join(gitDir, APPLIED_FILE);
+  if (!applied.notes.size) { fs.rmSync(file, { force: true }); return; }
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify({ theirs: applied.theirs, notes: Object.fromEntries(applied.notes) }));
+  fs.renameSync(tmp, file);
+}
+
+function keepApplied(gitDir: string, applied: Applied) {
+  try { saveApplied(gitDir, applied); return ''; } catch (err) { return 'could not save which notes this sync changed: ' + (err instanceof Error ? err.message : String(err)); }
 }
 
 function stampOf(at: number) {
@@ -82,7 +117,9 @@ async function treePaths(dir: string, tree: string) {
   return new Set(r.ok ? r.stdout.split('\0').filter(Boolean).map((p) => p.toLowerCase()) : []);
 }
 
-async function resolveConflicts(ctx: PullContext, mergedTree: string, entries: StageEntry[], stamp: string) {
+const onDiskFor = (ctx: PullContext, applied: Applied) => (rel: string) => !applied.notes.has(rel) && fs.existsSync(path.join(ctx.tree, ...rel.split('/')));
+
+async function resolveConflicts(ctx: PullContext, mergedTree: string, entries: StageEntry[], stamp: string, applied: Applied) {
   const sides = new Map<string, { ours?: StageEntry, theirs?: StageEntry }>();
   for (const e of entries) {
     const side = sides.get(e.path) || {};
@@ -91,7 +128,7 @@ async function resolveConflicts(ctx: PullContext, mergedTree: string, entries: S
     sides.set(e.path, side);
   }
   const taken = await treePaths(ctx.dir, mergedTree);
-  const onDisk = (rel: string) => fs.existsSync(path.join(ctx.tree, ...rel.split('/')));
+  const onDisk = onDiskFor(ctx, applied);
   const lines: string[] = [];
   const copies: string[] = [];
   for (const [rel, { ours, theirs }] of sides) {
@@ -164,7 +201,7 @@ function textsOfOneNote(key: string, merged: TreeChange[], ours: Names, theirs: 
   return { keep: mine, copy: other === mine || other === before ? null : other };
 }
 
-async function settleSpellings(ctx: PullContext, merged: { tree: string, copies: string[] }, ours: string, theirs: string, stamp: string) {
+async function settleSpellings(ctx: PullContext, merged: { tree: string, copies: string[] }, ours: string, theirs: string, stamp: string, applied: Applied) {
   const mergeBase = await run(['merge-base', ours, theirs], ctx.dir);
   const files = await filesOf(ctx.dir, merged.tree);
   const ourFiles = await filesOf(ctx.dir, ours), theirFiles = await filesOf(ctx.dir, theirs);
@@ -216,7 +253,7 @@ async function settleSpellings(ctx: PullContext, merged: { tree: string, copies:
     const other = texts ? texts.copy : file.newOid === keep.file.newOid ? null : file.newOid;
     if (!other || copied.has(key + '\0' + other)) continue;
     copied.add(key + '\0' + other);
-    const copy = conflictName(keep.rel, stamp, (c) => taken.has(c.toLowerCase()) || fs.existsSync(absOf(c)));
+    const copy = conflictName(keep.rel, stamp, (c) => taken.has(c.toLowerCase()) || onDiskFor(ctx, applied)(c));
     taken.add(copy.toLowerCase());
     copies.push(copy);
     added.push(file.mode + ' ' + other + ' 0\t' + copy);
@@ -321,7 +358,7 @@ async function withSurvivors(ctx: PullContext, changes: TreeChange[], target: st
   return relevant.concat([...new Set(lone.flatMap((c) => (left.get(c.path.toLowerCase()) || []).filter((f) => sameEntry(absOf(f.path), absOf(c.path))).slice(0, 1)))]);
 }
 
-async function applyChanges(ctx: PullContext, relevant: TreeChange[], stamp: string) {
+async function applyChanges(ctx: PullContext, relevant: TreeChange[], stamp: string, applied: Applied) {
   const absOf = (rel: string) => path.join(ctx.tree, ...rel.split('/'));
   const looks = await lookAtFiles(ctx.dir, relevant.map((c) => absOf(c.path)));
   const changed: string[] = [];
@@ -330,8 +367,22 @@ async function applyChanges(ctx: PullContext, relevant: TreeChange[], stamp: str
   respellFolders(ctx.tree, relevant);
   const same = (one: TreeChange, other: TreeChange) => sameEntry(absOf(one.path), absOf(other.path));
   const lookOf = (c: TreeChange) => looks.get(absOf(c.path)) || null;
+  const folders = new Set(relevant.flatMap((c) => {
+    const parts = c.newOid ? c.path.toLowerCase().split('/') : [];
+    return parts.slice(1).map((_, i) => parts.slice(0, i + 1).join('/'));
+  }));
+  const removals: { gone: TreeChange, placed: TreeChange[] }[] = [];
+  const remove = async ({ gone, placed }: { gone: TreeChange, placed: TreeChange[] }) => {
+    const look = lookOf(gone);
+    if (!look || look.oid !== gone.oldOid || placed.some((c) => same(c, gone)) || !stillAsLooked(absOf(gone.path), look)) return;
+    await ctx.discard(absOf(gone.path));
+    applied.notes.set(gone.path, null);
+    changed.push(gone.path);
+  };
+  const blocksFolder = (c: TreeChange) => !c.newOid && folders.has(c.path.toLowerCase());
+  for (const gone of relevant.filter(blocksFolder)) await remove({ gone, placed: [] });
   for (const group of byName.values()) {
-    const leaving = group.filter((c) => !c.newOid);
+    const leaving = group.filter((c) => !c.newOid && !blocksFolder(c));
     const placed: TreeChange[] = [];
     for (const arriving of group.filter((c) => c.newOid)) {
       const to = absOf(arriving.path);
@@ -349,17 +400,31 @@ async function applyChanges(ctx: PullContext, relevant: TreeChange[], stamp: str
       else if (look && look.oid === arriving.newOid) continue;
       const moved = gone ? stillAsLooked(absOf(gone.path), look) && renameByCase(absOf(gone.path), to, data)
         : (look ? look.oid : null) === arriving.oldOid && writeIfStill(to, data, look);
-      if (moved) changed.push(arriving.path);
-      else copies.push(writeCopy(ctx, to, data, stamp));
+      if (!moved) { copies.push(writeCopy(ctx, to, data, stamp)); continue; }
+      if (gone) applied.notes.set(gone.path, null);
+      applied.notes.set(arriving.path, arriving.newOid);
+      changed.push(arriving.path);
     }
-    for (const gone of leaving) {
-      const look = lookOf(gone);
-      if (!look || look.oid !== gone.oldOid || placed.some((c) => same(c, gone)) || !stillAsLooked(absOf(gone.path), look)) continue;
-      await ctx.discard(absOf(gone.path));
-      changed.push(gone.path);
-    }
+    for (const gone of leaving) removals.push({ gone, placed });
   }
+  for (const removal of removals) await remove(removal);
   return { changed, copies };
+}
+
+async function withApplied(ctx: PullContext, changes: TreeChange[], applied: Applied, target: string) {
+  if (!applied.notes.size) return changes;
+  const files = await filesOf(ctx.dir, target);
+  if (!files) return null;
+  const inTarget = new Map(files.map((f) => [f.path, f]));
+  const listed = new Map(changes.map((c) => [c.path, c]));
+  const synthetic: TreeChange[] = [];
+  for (const [rel, oid] of applied.notes) {
+    const change = listed.get(rel);
+    if (change) { change.oldOid = oid; continue; }
+    const now = inTarget.get(rel);
+    synthetic.push({ path: rel, oldOid: oid, newOid: now ? now.newOid : null, mode: now ? now.mode : '100644' });
+  }
+  return changes.concat(synthetic).filter((c) => c.oldOid !== c.newOid);
 }
 
 async function fetchRemote(dir: string, env?: Record<string, string>) {
@@ -372,12 +437,19 @@ async function fetchRemote(dir: string, env?: Record<string, string>) {
 async function pullInto(ctx: PullContext): Promise<PullResult> {
   const fetched = await fetchRemote(ctx.dir, ctx.env);
   if (!fetched.ok) return { ok: false, error: fetched.error };
-  const none = { ok: true as const, changed: [], copies: [], merged: false };
-  if (fetched.empty) return none;
+  const applied = readApplied(ctx.gitDir);
+  const none = () => {
+    saveApplied(ctx.gitDir, noneApplied());
+    return { ok: true as const, changed: [], copies: [], merged: false };
+  };
+  if (fetched.empty) return none();
   const theirs = await commitOf(ctx.dir, REMOTE_REF);
-  if (!theirs) return none;
+  if (!theirs) return none();
   const ours = await commitOf(ctx.dir, 'HEAD');
-  if (ours === theirs || (ours && await isAncestor(ctx.dir, theirs, ours))) return none;
+  if (ours === theirs || (ours && await isAncestor(ctx.dir, theirs, ours))) return none();
+  const stillFor = applied.theirs !== null && await isAncestor(ctx.dir, applied.theirs, theirs) && !(ours && await isAncestor(ctx.dir, applied.theirs, ours));
+  if (!stillFor) applied.notes.clear();
+  applied.theirs = theirs;
   const stamp = stampOf(ctx.now());
   let target = theirs;
   let merged = false;
@@ -387,9 +459,9 @@ async function pullInto(ctx: PullContext): Promise<PullResult> {
     if (m.code !== 0 && m.code !== 1) return { ok: false, error: /write-tree|unknown option/i.test(m.error || '') ? 'this git is too old to merge (Notes needs git 2.41 or newer)' : m.error || 'merge failed' };
     const { tree, entries } = parseMergeTree(m.stdout);
     if (!/^[0-9a-f]{40,64}$/.test(tree)) return { ok: false, error: 'merge failed: ' + (m.error || 'no tree') };
-    const resolved = entries.length ? await resolveConflicts(ctx, tree, entries, stamp) : { tree, copies: [] };
+    const resolved = entries.length ? await resolveConflicts(ctx, tree, entries, stamp, applied) : { tree, copies: [] };
     if (!resolved) return { ok: false, error: 'could not settle the conflicts' };
-    const settled = await settleSpellings(ctx, resolved, ours, theirs, stamp);
+    const settled = await settleSpellings(ctx, resolved, ours, theirs, stamp, applied);
     if (!settled) return { ok: false, error: 'could not settle the conflicts' };
     const commit = await run(AUTHOR.concat(['commit-tree', settled.tree, '-p', ours, '-p', theirs, '-m', 'sync ' + stamp]), ctx.dir, 60000);
     if (!commit.ok) return { ok: false, error: commit.error || 'could not record the merge' };
@@ -401,15 +473,24 @@ async function pullInto(ctx: PullContext): Promise<PullResult> {
     ? await run(['diff-tree', '-r', '-z', '--no-renames', '--raw', ours, target], ctx.dir, 120000)
     : await run(['ls-tree', '-r', '-z', target], ctx.dir, 120000);
   if (!diff.ok) return { ok: false, error: diff.error || 'could not compare versions' };
-  const changes = await withSurvivors(ctx, ours ? parseDiffTree(diff.stdout) : parseLsTree(diff.stdout), target);
+  const listed = await withApplied(ctx, ours ? parseDiffTree(diff.stdout) : parseLsTree(diff.stdout), applied, target);
+  const changes = listed && await withSurvivors(ctx, listed, target);
   if (!changes) return { ok: false, error: 'could not list the new version' };
-  const applied = await applyChanges(ctx, changes, stamp);
+  let done: { changed: string[], copies: string[] };
+  try { done = await applyChanges(ctx, changes, stamp, applied); }
+  catch (err) {
+    const unsaved = keepApplied(ctx.gitDir, applied);
+    if (unsaved) throw new Error((err instanceof Error ? err.message : String(err)) + '; ' + unsaved, { cause: err });
+    throw err;
+  }
   const moved = await run(['update-ref', '-m', 'notes sync', 'HEAD', target].concat(ours ? [ours] : []), ctx.dir);
-  if (!moved.ok) return { ok: false, error: moved.error || 'could not move to the new version' };
+  if (!moved.ok) return { ok: false, error: [moved.error || 'could not move to the new version', keepApplied(ctx.gitDir, applied)].filter(Boolean).join('; ') };
+  const cleared = keepApplied(ctx.gitDir, noneApplied());
+  if (cleared) console.error('[sync] ' + cleared);
   const reset = await run(['read-tree', target], ctx.dir, 120000);
   if (!reset.ok) return { ok: false, error: reset.error || 'could not reset the index' };
-  return { ok: true, changed: applied.changed, copies: mergeCopies.concat(applied.copies), merged };
+  return { ok: true, changed: done.changed, copies: mergeCopies.concat(done.copies), merged };
 }
 
-export type { PullContext, PullResult };
-export { pullInto, conflictName, parseMergeTree, parseDiffTree, stampOf };
+export type { PullContext, PullResult, Applied };
+export { pullInto, conflictName, parseMergeTree, parseDiffTree, stampOf, readApplied, saveApplied };

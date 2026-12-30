@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { run, runBytes, spawnGit, AUTHOR } from './git-run.mts';
 import type { GitRun } from './git-run.mts';
-import { pullInto } from './git-pull.mts';
+import { pullInto, readApplied, saveApplied } from './git-pull.mts';
 import type { PullResult } from './git-pull.mts';
 import { sameEntry } from './same-entry.mts';
 import { MAX_TEXT_BYTES, NOTE_FILE_EXT, IMAGE_EXT, extOf, isRecord, isAuthFailure } from './shared/helpers.mts';
@@ -230,6 +230,8 @@ class GitSync {
       const keptNow = this._keptOutOf(tree);
       const recleared = keptNow.length ? await this._unstage(tree, keptNow) : added;
       if (!recleared.ok) return recleared;
+      const held = await this._holdPulled(tree, keptNow);
+      if (!held.ok) return held;
       const linked = await this._stageLinked();
       this.linkedError = linked.ok ? null : linked.error || 'git could not stage them';
       if (!linked.ok) {
@@ -240,6 +242,33 @@ class GitSync {
     }
     if (!(await this.takeSnapshot())) return null;
     return run(['add', '-A', '--', 'notes.json'], this.dir);
+  }
+
+  async _holdPulled(tree: string, keptOut: string[]): Promise<GitRun> {
+    const applied = readApplied(this.gitDir);
+    const kept = new Set(keptOut.map((rel) => rel.toLowerCase()));
+    const rels = Array.from(applied.notes.keys()).filter((rel) => !kept.has(rel.toLowerCase()));
+    const none: GitRun = { ok: true, code: 0, stdout: '', stderr: '', error: null };
+    if (!rels.length) return none;
+    const staged = await this._inTree(tree, ['ls-files', '-s', '-z'], 120000);
+    if (!staged.ok) return staged;
+    const hasHead = (await run(['rev-parse', '--verify', '-q', 'HEAD^{commit}'], this.dir)).ok;
+    const head = hasHead ? await this._inTree(tree, ['ls-tree', '-r', '-z', '--full-tree', 'HEAD'], 120000) : none;
+    if (!head.ok) return head;
+    const entries = (out: string, pattern: RegExp) => new Map(out.split('\0').flatMap((record): [string, { mode: string, oid: string }][] => {
+      const m = pattern.exec(record);
+      return m ? [[m[3], { mode: m[1], oid: m[2] }]] : [];
+    }));
+    const onDisk = entries(staged.stdout, /^(\d+) ([0-9a-f]{40,64}) \d\t([\s\S]+)$/);
+    const inHead = entries(head.stdout, /^(\d+) blob ([0-9a-f]{40,64})\t([\s\S]+)$/);
+    const lines: string[] = [];
+    for (const rel of rels) {
+      if ((onDisk.get(rel)?.oid ?? null) !== applied.notes.get(rel)) { applied.notes.delete(rel); continue; }
+      const was = inHead.get(rel);
+      lines.push((was ? was.mode + ' ' + was.oid : '0 ' + '0'.repeat(40)) + '\t' + rel + '\0');
+    }
+    if (lines.length < rels.length) saveApplied(this.gitDir, applied);
+    return lines.length ? this._inTree(tree, ['update-index', '-z', '--index-info'], 120000, lines.join('')) : none;
   }
 
   _keptOutOf(tree: string) {
