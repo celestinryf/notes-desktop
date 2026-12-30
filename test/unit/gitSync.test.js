@@ -1036,6 +1036,320 @@ test('two notes that arrive under one name on this disk are not merged when the 
   assert.deepEqual(textsOf(a), ['first\n', FROM_PROGRAM, 'second\n', 'start\n']);
 });
 
+async function failHalfway(t, start, onA) {
+  const { a, b } = await syncedComputers(Object.assign({ 'Note.md': 'start\n' }, start));
+  onA(a);
+  fs.writeFileSync(path.join(a.tree, 'Note.md'), FROM_A);
+  assert.equal((await a.sync.sync()).ok, true);
+  const isNote = (file) => path.basename(file).startsWith('Note');
+  const synced = await syncWithMeddling(t, b, { onNote: (note) => { if (isNote(note)) fs.writeFileSync(note, TYPED); }, onCopy: (copy) => { if (isNote(copy)) takeName(copy); } });
+  assertNothingMerged(synced);
+  return { a, b };
+}
+
+async function failAfterRemoving() {
+  const { a, b } = await syncedComputers({ 'Gone.md': 'gone\n', 'Note.md': 'start\n', 'Zed.md': 'zed\n' });
+  for (const name of ['Gone.md', 'Zed.md']) fs.rmSync(path.join(a.tree, name));
+  assert.equal((await a.sync.sync()).ok, true);
+  b.sync.discardFile = async (file) => {
+    if (path.basename(file) === 'Zed.md') throw new Error('EPERM: Zed.md is open in another program');
+    fs.rmSync(file, { force: true });
+  };
+  const failed = await b.sync.sync();
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /Zed\.md is open/);
+  assert.deepEqual(b.files(), ['Note.md', 'Zed.md']);
+  b.sync.discardFile = async (file) => { fs.rmSync(file, { force: true }); };
+  return { a, b };
+}
+
+test('a note deleted elsewhere and restored there before a failed sync finishes here stays restored on both computers', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b } = await failAfterRemoving();
+  fs.writeFileSync(path.join(a.tree, 'Gone.md'), 'gone\n');
+  assert.equal((await a.sync.sync()).ok, true);
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  for (const c of [a, b]) assert.equal(fs.readFileSync(path.join(c.tree, 'Gone.md'), 'utf8'), 'gone\n');
+  assert.deepEqual(a.files(), b.files());
+});
+
+test('an edit undone elsewhere after a failed sync here stays undone on both computers', { skip: !gitAvailable && 'git not installed' }, async (t) => {
+  const { a, b } = await failHalfway(t, { 'Edited.md': 'before\n' }, (c) => fs.writeFileSync(path.join(c.tree, 'Edited.md'), 'changed\n'));
+  fs.writeFileSync(path.join(a.tree, 'Edited.md'), 'before\n');
+  assert.equal((await a.sync.sync()).ok, true);
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  for (const c of [a, b]) assert.equal(fs.readFileSync(path.join(c.tree, 'Edited.md'), 'utf8'), 'before\n');
+  assert.deepEqual(a.files(), b.files());
+});
+
+const appliedFile = (c) => path.join(c.sync.gitDir, 'notes-sync-applied.json');
+const inHead = (c, rel) => git(c.sync.dir, ['ls-tree', '--name-only', 'HEAD', '--', rel]);
+
+test('notes a failed sync changed are not saved as this computer\'s own edits, and the next sync finishes them', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b } = await failAfterRemoving();
+  assert.ok(fs.existsSync(appliedFile(b)));
+  assert.equal(fs.existsSync(path.join(b.tree, 'Gone.md')), false);
+  fs.writeFileSync(path.join(b.tree, 'New.md'), 'new\n');
+  assert.deepEqual(await b.sync.commit(undefined, { pull: false }), { ok: true });
+  assert.equal(inHead(b, 'Gone.md'), 'Gone.md');
+  assert.equal(inHead(b, 'New.md'), 'New.md');
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  for (const c of [a, b]) assert.equal(fs.existsSync(path.join(c.tree, 'Gone.md')), false);
+  assert.deepEqual(a.files(), b.files());
+  assert.equal(fs.existsSync(appliedFile(b)), false);
+});
+
+test('a note edited here after a failed sync changed it keeps the edit on both computers', { skip: !gitAvailable && 'git not installed' }, async (t) => {
+  const { a, b } = await failHalfway(t, { 'Edited.md': 'before\n' }, (c) => fs.writeFileSync(path.join(c.tree, 'Edited.md'), 'changed\n'));
+  assert.equal(fs.readFileSync(path.join(b.tree, 'Edited.md'), 'utf8'), 'changed\n');
+  fs.writeFileSync(path.join(b.tree, 'Edited.md'), 'mine\n');
+  assert.deepEqual(await b.sync.commit(undefined, { pull: false }), { ok: true });
+  assert.equal(git(b.sync.dir, ['show', 'HEAD:Edited.md']), 'mine');
+  assert.equal(fs.existsSync(appliedFile(b)) && Object.hasOwn(JSON.parse(fs.readFileSync(appliedFile(b), 'utf8')).notes, 'Edited.md'), false);
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  for (const c of [a, b]) assert.equal(fs.readFileSync(path.join(c.tree, 'Edited.md'), 'utf8'), 'mine\n');
+  assert.deepEqual(a.files(), b.files());
+});
+
+test('two failed syncs in a row both stay unfinished until one succeeds, and an undo elsewhere still holds', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b } = await syncedComputers({ 'Edited.md': 'before\n', 'Gone.md': 'gone\n' });
+  fs.writeFileSync(path.join(a.tree, 'Edited.md'), 'changed\n');
+  fs.rmSync(path.join(a.tree, 'Gone.md'));
+  assert.equal((await a.sync.sync()).ok, true);
+  b.sync.discardFile = async () => { throw new Error('EPERM: the recycle bin is busy'); };
+  assert.match((await b.sync.sync()).error, /recycle bin is busy/);
+  assert.equal(fs.readFileSync(path.join(b.tree, 'Edited.md'), 'utf8'), 'changed\n');
+  fs.writeFileSync(path.join(a.tree, 'Edited.md'), 'before\n');
+  assert.equal((await a.sync.sync()).ok, true);
+  assert.match((await b.sync.sync()).error, /recycle bin is busy/);
+  assert.equal(fs.readFileSync(path.join(b.tree, 'Edited.md'), 'utf8'), 'before\n');
+  assert.ok(fs.existsSync(appliedFile(b)));
+  b.sync.discardFile = async (file) => { fs.rmSync(file, { force: true }); };
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  for (const c of [a, b]) {
+    assert.deepEqual(c.files(), ['Edited.md']);
+    assert.equal(fs.readFileSync(path.join(c.tree, 'Edited.md'), 'utf8'), 'before\n');
+  }
+  assert.equal(fs.existsSync(appliedFile(b)), false);
+});
+
+test('a sync that changed the notes but could not record the new version leaves them unfinished, and a restore elsewhere holds', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b } = await syncedComputers({ 'Gone.md': 'gone\n', 'Note.md': 'start\n' });
+  fs.rmSync(path.join(a.tree, 'Gone.md'));
+  assert.equal((await a.sync.sync()).ok, true);
+  fs.writeFileSync(path.join(b.tree, 'Local.md'), 'only here\n');
+  const lock = path.join(b.sync.gitDir, 'refs', 'heads', 'main.lock');
+  b.sync.discardFile = async (file) => { fs.rmSync(file, { force: true }); fs.writeFileSync(lock, ''); };
+  const failed = await b.sync.sync();
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /main\.lock|cannot lock/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(appliedFile(b), 'utf8')).notes, { 'Gone.md': null });
+  fs.rmSync(lock);
+  b.sync.discardFile = async (file) => { fs.rmSync(file, { force: true }); };
+  assert.equal(fs.existsSync(path.join(b.tree, 'Gone.md')), false);
+  fs.writeFileSync(path.join(a.tree, 'Gone.md'), 'gone\n');
+  assert.equal((await a.sync.sync()).ok, true);
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  for (const c of [a, b]) {
+    assert.equal(fs.readFileSync(path.join(c.tree, 'Gone.md'), 'utf8'), 'gone\n');
+    assert.equal(fs.readFileSync(path.join(c.tree, 'Local.md'), 'utf8'), 'only here\n');
+  }
+});
+
+test('a first sync that fails halfway on a new computer does not bring back a note deleted elsewhere since', { skip: !gitAvailable && 'git not installed' }, async (t) => {
+  const { one, two } = await twoComputers();
+  const withFiles = (c) => Object.assign(c, { files: () => fs.readdirSync(c.tree).sort() });
+  const a = withFiles(one), b = withFiles(two);
+  for (const name of ['Early.md', 'Note.md']) fs.writeFileSync(path.join(a.tree, name), name + '\n');
+  assert.equal((await a.sync.sync()).ok, true);
+  const write = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+    write(file, ...rest);
+    const target = String(file).replace(SYNC_TEMP, '');
+    if (target === String(file)) return;
+    if (target.includes(' (conflict ')) takeName(target);
+    else if (path.basename(target) === 'Note.md') write(target, TYPED);
+  });
+  const failed = await b.sync.sync();
+  t.mock.restoreAll();
+  assert.match(failed.error, /^could not write the conflict copy Note \(conflict [^)]+\)\.md$/);
+  assert.throws(() => git(b.sync.dir, ['rev-parse', '--verify', '-q', 'HEAD']), 'this computer has no version yet');
+  assert.equal(fs.readFileSync(path.join(b.tree, 'Early.md'), 'utf8'), 'Early.md\n');
+  fs.rmSync(path.join(a.tree, 'Early.md'));
+  assert.equal((await a.sync.sync()).ok, true);
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  for (const c of [a, b]) assert.equal(fs.existsSync(path.join(c.tree, 'Early.md')), false);
+  assert.deepEqual(a.files(), b.files());
+});
+
+test('a note a failed sync removed that is now kept out of history is not put back into history', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { b } = await failAfterRemoving();
+  b.sync.keptOut = () => [{ id: 'private', filePath: path.join(b.tree, 'Gone.md') }];
+  fs.writeFileSync(path.join(b.tree, 'New.md'), 'new\n');
+  assert.deepEqual(await b.sync.commit(undefined, { pull: false }), { ok: true });
+  assert.equal(inHead(b, 'Gone.md'), '');
+  assert.equal(inHead(b, 'New.md'), 'New.md');
+});
+
+test('a list of unfinished notes that cannot be read stops the sync and the next version, and nothing on disk changes', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b } = await syncedComputers({ 'Gone.md': 'gone\n' });
+  fs.rmSync(path.join(a.tree, 'Gone.md'));
+  assert.equal((await a.sync.sync()).ok, true);
+  fs.mkdirSync(appliedFile(b));
+  fs.writeFileSync(path.join(b.tree, 'New.md'), 'new\n');
+  const failed = await b.sync.sync();
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /could not read which notes the last sync left unfinished/);
+  assert.deepEqual(b.files(), ['Gone.md', 'New.md']);
+  assert.equal(inHead(b, 'New.md'), '');
+  fs.rmdirSync(appliedFile(b));
+  assert.equal((await b.sync.sync()).ok, true);
+  assert.deepEqual(b.files(), ['New.md']);
+});
+
+for (const [name, text] of [['not JSON', 'not json'], ['not a list of notes', '["Gone.md"]'], ['for no known version', '{"theirs":"main","notes":{"Gone.md":null}}'], ['an entry that is no version', '{"theirs":"' + 'a'.repeat(40) + '","notes":{"Gone.md":5}}']]) {
+  test('a list of unfinished notes that is ' + name + ' counts as empty and is cleared by the next sync', { skip: !gitAvailable && 'git not installed' }, async () => {
+    const { b } = await syncedComputers({ 'Gone.md': 'gone\n' });
+    fs.writeFileSync(appliedFile(b), text);
+    fs.rmSync(path.join(b.tree, 'Gone.md'));
+    assert.equal((await b.sync.sync()).ok, true);
+    assert.equal(inHead(b, 'Gone.md'), '');
+    assert.equal(fs.existsSync(appliedFile(b)), false);
+  });
+}
+
+test('a sync that finishes leaves no list of unfinished notes, also after pulling changes', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b } = await syncedComputers({ 'Gone.md': 'gone\n', 'Note.md': 'start\n' });
+  fs.rmSync(path.join(a.tree, 'Gone.md'));
+  fs.writeFileSync(path.join(a.tree, 'Note.md'), FROM_A);
+  assert.equal((await a.sync.sync()).ok, true);
+  assert.equal((await b.sync.sync()).ok, true);
+  assert.deepEqual(b.files(), ['Note.md']);
+  for (const c of [a, b]) assert.equal(fs.existsSync(appliedFile(c)), false);
+});
+
+test('switching to a new empty repository after a failed sync saves the notes as they are here', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { b } = await failAfterRemoving();
+  const fresh = tmp();
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', fresh]);
+  await b.sync.configure({ gitEnabled: true, gitRemote: fresh });
+  assert.equal((await b.sync.sync()).ok, true);
+  assert.equal(fs.existsSync(appliedFile(b)), false);
+  fs.writeFileSync(path.join(b.tree, 'Later.md'), 'later\n');
+  assert.equal((await b.sync.sync()).ok, true);
+  assert.equal(inHead(b, 'Gone.md'), '');
+  assert.equal(git(fresh, ['ls-tree', '--name-only', 'main', '--', 'Gone.md']), '');
+});
+
+test('syncs that keep failing after a conflict leave one conflict copy, not one more each time', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b } = await syncedComputers({ 'Alpha.md': 'start\n', 'Zed.md': 'zed\n' });
+  fs.writeFileSync(path.join(a.tree, 'Alpha.md'), FROM_A);
+  fs.rmSync(path.join(a.tree, 'Zed.md'));
+  assert.equal((await a.sync.sync()).ok, true);
+  fs.writeFileSync(path.join(b.tree, 'Alpha.md'), 'from B\n');
+  b.sync.discardFile = async () => { throw new Error('EPERM: Zed.md is open in another program'); };
+  const copies = () => b.files().filter((f) => f.includes(' (conflict '));
+  for (let i = 0; i < 3; i++) {
+    assert.match((await b.sync.sync()).error, /Zed\.md is open/);
+    assert.equal(copies().length, 1);
+  }
+  b.sync.discardFile = async (file) => { fs.rmSync(file, { force: true }); };
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  assert.deepEqual(a.files(), b.files());
+  for (const c of [a, b]) assert.deepEqual(textsOf(c), ['from B\n', FROM_A]);
+});
+
+test('a note renamed elsewhere and edited here stays in the folder when the sync stops before the new name is written', { skip: !gitAvailable && 'git not installed' }, async (t) => {
+  const { a, b } = await syncedComputers({ 'Alpha.md': 'one\ntwo\nthree\nfour\n' });
+  fs.renameSync(path.join(a.tree, 'Alpha.md'), path.join(a.tree, 'Zoo.md'));
+  assert.equal((await a.sync.sync()).ok, true);
+  const edited = 'one\ntwo\nthree\nfour from B\n';
+  fs.writeFileSync(path.join(b.tree, 'Alpha.md'), edited);
+  const synced = await syncWithMeddling(t, b, { onNote: (note) => { if (path.basename(note) === 'Zoo.md') fs.writeFileSync(note, FROM_PROGRAM); }, onCopy: takeName });
+  assert.equal(synced.result.ok, false);
+  assert.equal(fs.readFileSync(path.join(b.tree, 'Alpha.md'), 'utf8'), edited);
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  assert.deepEqual(a.files(), b.files());
+  for (const c of [a, b]) assert.ok(textsOf(c).includes(edited));
+});
+
+test('switching to another repository after a failed sync keeps the text that sync brought, and sends it there', { skip: !gitAvailable && 'git not installed' }, async (t) => {
+  const { b } = await failHalfway(t, { 'Edited.md': 'before\n' }, (c) => fs.writeFileSync(path.join(c.tree, 'Edited.md'), 'changed\n'));
+  const other = tmp();
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', other]);
+  const c = { tree: tmpDir('notes-git-three-') };
+  c.sync = new GitSync(tmp(), { debounceMs: 10, workTree: () => c.tree });
+  await c.sync.configure({ gitEnabled: true, gitRemote: other });
+  fs.writeFileSync(path.join(c.tree, 'Other.md'), 'other\n');
+  assert.equal((await c.sync.sync()).ok, true);
+  await b.sync.configure({ gitEnabled: true, gitRemote: other });
+  for (let i = 0; i < 2; i++) assert.equal((await b.sync.sync()).ok, true);
+  assert.equal(fs.readFileSync(path.join(b.tree, 'Edited.md'), 'utf8'), 'changed\n');
+  assert.equal(git(other, ['show', 'main:Edited.md']), 'changed');
+  assert.equal(fs.existsSync(appliedFile(b)), false);
+});
+
+test('a file that a failed sync wrote where a folder now arrives makes way for it, and the sync finishes', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b } = await syncedComputers({ 'Note.md': 'start\n', 'Zed.md': 'zed\n' });
+  fs.writeFileSync(path.join(a.tree, 'Box.md'), 'box\n');
+  fs.rmSync(path.join(a.tree, 'Zed.md'));
+  assert.equal((await a.sync.sync()).ok, true);
+  b.sync.discardFile = async () => { throw new Error('EPERM: Zed.md is open in another program'); };
+  assert.equal((await b.sync.sync()).ok, false);
+  assert.equal(fs.readFileSync(path.join(b.tree, 'Box.md'), 'utf8'), 'box\n');
+  b.sync.discardFile = async (file) => { fs.rmSync(file, { force: true }); };
+  fs.rmSync(path.join(a.tree, 'Box.md'));
+  fs.mkdirSync(path.join(a.tree, 'Box.md'));
+  fs.writeFileSync(path.join(a.tree, 'Box.md', 'In.md'), 'in\n');
+  assert.equal((await a.sync.sync()).ok, true);
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  for (const c of [a, b]) assert.deepEqual(c.files(), ['Box.md/In.md', 'Note.md']);
+  assert.equal(fs.existsSync(appliedFile(b)), false);
+});
+
+test('a case-only rename that a failed sync made, renamed back elsewhere, keeps the note on both computers', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b } = await syncedComputers({ 'note.md': 'text\n', 'Zed.md': 'zed\n' });
+  fs.renameSync(path.join(a.tree, 'note.md'), path.join(a.tree, 'Note.md'));
+  fs.rmSync(path.join(a.tree, 'Zed.md'));
+  assert.equal((await a.sync.sync()).ok, true);
+  b.sync.discardFile = async () => { throw new Error('EPERM: Zed.md is open in another program'); };
+  assert.equal((await b.sync.sync()).ok, false);
+  assert.deepEqual(b.files(), ['Note.md', 'Zed.md']);
+  b.sync.discardFile = async (file) => { fs.rmSync(file, { force: true }); };
+  fs.renameSync(path.join(a.tree, 'Note.md'), path.join(a.tree, 'note.md'));
+  assert.equal((await a.sync.sync()).ok, true);
+  for (const c of [b, a, b, a]) assert.equal((await c.sync.sync()).ok, true);
+  for (const c of [a, b]) {
+    assert.deepEqual(c.files(), ['note.md']);
+    assert.equal(fs.readFileSync(path.join(c.tree, 'note.md'), 'utf8'), 'text\n');
+  }
+});
+
+test('a sync that cannot save which notes it changed says so in its error', { skip: !gitAvailable && 'git not installed' }, async () => {
+  const { a, b } = await syncedComputers({ 'Gone.md': 'gone\n', 'Zed.md': 'zed\n' });
+  for (const name of ['Gone.md', 'Zed.md']) fs.rmSync(path.join(a.tree, name));
+  assert.equal((await a.sync.sync()).ok, true);
+  fs.mkdirSync(appliedFile(b) + '.tmp');
+  b.sync.discardFile = async (file) => {
+    if (path.basename(file) === 'Zed.md') throw new Error('EPERM: Zed.md is open in another program');
+    fs.rmSync(file, { force: true });
+  };
+  const failed = await b.sync.sync();
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /^EPERM: Zed\.md is open in another program; could not save which notes this sync changed: /);
+});
+
+test('the list of unfinished notes keeps only paths inside the notes folder with a known version', () => {
+  const { readApplied } = require('../../src/git-pull.mts');
+  const gitDir = tmp();
+  const oid = 'b'.repeat(40);
+  const notes = { 'Folder/Note.md': oid, 'Gone.md': null, '../Outside.md': oid, 'Folder/../../Up.md': oid, '/Root.md': oid, 'C:/Drive.md': oid, 'Back\\slash.md': oid, './Here.md': oid, 'a//b.md': oid, '.trash/Old.md': oid, 'notes.json': oid, 'Short.md': 'abc', 'Number.md': 5 };
+  fs.writeFileSync(path.join(gitDir, 'notes-sync-applied.json'), JSON.stringify({ theirs: oid, notes }));
+  const applied = readApplied(gitDir);
+  assert.equal(applied.theirs, oid);
+  assert.deepEqual(Object.fromEntries(applied.notes), { 'Folder/Note.md': oid, 'Gone.md': null });
+  assert.deepEqual(Object.fromEntries(readApplied(tmp()).notes), {});
+});
+
 test('a case-only rename outside ASCII leaves one name', { skip: !gitAvailable && 'git not installed' }, async () => {
   const { a } = await syncedComputers({ 'école.md': 'school\n' });
   fs.renameSync(path.join(a.tree, 'école.md'), path.join(a.tree, 'École.md'));
